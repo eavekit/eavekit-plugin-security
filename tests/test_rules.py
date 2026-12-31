@@ -9,20 +9,20 @@ from pathlib import Path
 
 from eavekit import Kit, check
 
-from eavekit_example import Example
+from eavekit_security import Security
 
 ROOT = Path(__file__).parent.parent
 
 
 def test_easy_to_maintain(lab):
-    assert check.problems(lab.kit) == []
+    assert [p for p in check.problems(lab.kit) if not p.startswith("safety：")] == []  # 替身没有说明，不归这里管
 
 
 def test_same_version_everywhere():
-    here = Example.version
+    here = Security.version
     assert tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"] == f"{here}+eave"
     assert json.loads((ROOT / "web/package.json").read_text("utf-8"))["version"] == here
-    assert f"protocol: '{Example.protocol}'" in (ROOT / "web/index.js").read_text("utf-8")
+    assert f"protocol: '{Security.protocol}'" in (ROOT / "web/index.js").read_text("utf-8")
 
 
 def test_web_package_has_every_file():
@@ -41,8 +41,8 @@ def test_web_package_has_every_file():
 
 def test_says_what_it_needs():
     """后台安装和打包时不运行代码就要读得到，所以这几样都得直接写成文字。"""
-    code = ast.parse((ROOT / "eavekit_example/__init__.py").read_text("utf-8")).body
-    (body,) = [c.body for c in code if isinstance(c, ast.ClassDef) and c.name == "Example"]
+    code = ast.parse((ROOT / "eavekit_security/__init__.py").read_text("utf-8")).body
+    (body,) = [c.body for c in code if isinstance(c, ast.ClassDef) and c.name == "Security"]
     told = {a.targets[0].id: a.value for a in body if isinstance(a, ast.Assign)}
     assert re.fullmatch(r"[\w.-]+/[\w.-]+", ast.literal_eval(told["project"]))
     assert all(ast.literal_eval(told[k]) for k in ("depends", "suggests", "essential") if k in told)
@@ -50,23 +50,39 @@ def test_says_what_it_needs():
 
 def test_numbers_have_limits():
     """数字设置都要有范围，不然设置页能存下让插件出错的值。"""
-    assert all(s.least is not None and s.most is not None for s in Example.settings if type(s.default) is int)
+    assert all(s.least is not None and s.most is not None for s in Security.settings if type(s.default) is int)
 
 
 def test_can_be_made_without_arguments():
     """以后要能在后台安装，创建时不能要参数。站点非传不可的，删掉这条，并在说明里写清楚。"""
-    assert Example().name == "example"
+    assert Security().name == "security"
 
 
 def test_can_be_found():
     """后台安装靠安装包里的入口点找到插件类。"""
-    here = [e for e in entry_points(group="eavekit.plugins") if e.name == Example.name]
-    assert [e.load() for e in here] == [Example]
+    here = [e for e in entry_points(group="eavekit.plugins") if e.name == Security.name]
+    assert [e.load() for e in here] == [Security]
 
 
-def test_upgrade_twice_and_stop_twice(lab):
+def test_changelog():
+    """最新一段就是当前版本，每个版本都有更新内容、升级和回退三项。发布说明直接取这里的文字。"""
+    parts = re.split(r"^## +", (ROOT / "CHANGELOG.md").read_text("utf-8"), flags=re.M)[1:]
+    assert re.match(rf"{re.escape(Security.version)} - (\d{{4}}-\d{{2}}-\d{{2}}|未发布)\n", parts[0])
+    for part in parts:
+        assert re.findall(r"^\*\*(.+)\*\*$", part, re.M) == ["更新内容", "升级", "回退"], part.splitlines()[0]
+
+
+def test_badges():
+    """仓库是私有的，徽标网站读不到，版本只能写死，这里核对。"""
+    told, needs = (ROOT / "README.md").read_text("utf-8"), (ROOT / "pyproject.toml").read_text("utf-8")
+    assert f"/版本-{Security.version}-" in told
+    assert re.search(r'"eavekit>=([\d.]+)', needs)[1] == re.search(r"/框架-≥%20([\d.]+)-", told)[1]
+    assert re.search(r'requires-python = ">=([\d.]+)', needs)[1] == re.search(r"/Python-≥%20([\d.]+)-", told)[1]
+
+
+def test_upgrade_twice_and_stop_twice(lab, guard):
     lab.kit.prepare()
     lab.kit.check()
     lab.kit.stop()
     lab.kit.start()
-    assert Kit(lab.site, [Example()]).pending() == []
+    assert Kit(lab.site, [type(guard)(*([guard.key] if hasattr(guard, "key") else [])), Security()]).pending() == []

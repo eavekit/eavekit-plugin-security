@@ -1,115 +1,285 @@
-<img src="docs/banner.svg" width="100%" alt="插件模板：新插件，从这里搬进来">
+<img src="docs/banner.svg" width="100%" alt="安全中心：可疑访问，逐条记下">
 
-# 插件模板
+# 安全中心
 
-新插件，从这里搬进来。表、接口、权限、设置、定时任务、测试和发版都摆好了，换上你自己的就能住。
+[![版本](https://img.shields.io/badge/版本-0.1.0-blue)](CHANGELOG.md)
+[![测试](https://github.com/eavekit/eavekit-plugin-security/actions/workflows/check.yml/badge.svg?event=pull_request)](https://github.com/eavekit/eavekit-plugin-security/actions/workflows/check.yml)
+[![框架](https://img.shields.io/badge/框架-≥%200.1.25-blue)](https://github.com/eavekit/eavekit/releases)
+[![Python](https://img.shields.io/badge/Python-≥%203.12-blue)](https://www.python.org/downloads/)
+[![许可证](https://img.shields.io/badge/许可证-Apache--2.0-green)](LICENSE)
 
-## 三步搬家
-
-1. 点右上角的 **Use this template**，新仓库叫 `eavekit-plugin-短名`，打上标签 `eavekit-plugin`，克隆下来。
-2. 换成自己的名字。短名只用小写字母、数字和下划线，发布后不能改：
-
-   ```bash
-   python rename.py drinks 茶水间
-   ```
-
-3. 装好，测一遍：
-
-   ```bash
-   pip install vendor/*.whl
-   pip install --find-links vendor -e '.[dev]'
-   pytest && (cd web && node --test)
-   ```
-
-接着照[怎么写一个插件](https://github.com/eavekit/eavekit/blob/main/docs/write-a-plugin.md)往下盖。
-
-## 屋里的摆设
-
-```text
-README.md           介绍和说明，就这一份
-pyproject.toml      名字、版本、依赖
-eavekit_example/    后端，图标 icon.svg 也放这里
-web/                前端
-tests/              测试，照着改，假站点由框架带着
-docs/               头图，和 README 放不下的长文
-vendor/             框架的安装包
-.github/workflows/  引用公用的检查
-```
-
-下面是一份写好的说明，改名以后就成了你的 `README.md`，写法见[插件的说明怎么写](https://github.com/eavekit/eavekit/blob/main/docs/plugin-readme.md)。
-
-许可证：[Apache-2.0](LICENSE)。用模板建出来的插件归你，许可证自己选：换掉或删掉两份 `LICENSE`，再改 `pyproject.toml` 和 `web/package.json` 里的 `license`。
-
-<!-- 新插件的说明从这里开始 -->
-
-# 示例
-
-一句话的小本子，给新插件当样板。
+从网站访问日志中识别可疑访问，按风险评分、记录和告警，由管理员决定如何处置。
 
 ## 做什么
 
-- 随手记一条短的，列出来看
-- 记满了会说一声，不会悄悄丢掉
-- 空的每小时自己清掉
+- 查看今天的可疑访问次数和访问来源数，与昨天对比，以及近 30 天的走势。
+- 按风险等级列出访问来源，查看每个来源的风险分构成和可疑访问记录。
+- 识别敏感文件探测、常见后台和脚本扫描、路径穿越、注入特征、异常方法、404 过多和请求过快。
+- 封禁单个 IP 地址或整个 IP 段，时长可选常用值、自定义或永久，随时可以修改和解除。
+- 自定义自动封禁规则，按风险等级和累计次数触发，每条规则单独设置时长。
+- 将可信的 IP 地址加入白名单。
+- 修改分数或自动封禁规则前先试算，查看近期会多封禁或少封禁哪些来源。
+- 单独授权谁能查看完整 IP 地址，其他人只能看到打码后的地址。
+- 支持多人共同管理，显示每次封禁、白名单和规则改动的操作人，避免互相覆盖。
+- 高风险来源合并告警，每周一发送简报。
 
-不做的：分类、附件、分享。
+默认仅记录，不拦截任何访问。只保存可疑来源，不保存普通访客。
+
+不支持：诱饵和假后台、人机验证、在网站服务器或防火墙上封禁、公开页面。不拦截网页，只拦截后台接口。
+
+### 识别规则
+
+| 规则 | 识别什么 | 默认分数 |
+|---|---|---|
+| 路径穿越 | `../`、`/etc/passwd` 等，编码过的也识别 | 40 |
+| 注入特征 | SQL 注入、脚本注入、命令注入、模板注入的常见写法 | 40 |
+| 敏感文件 | `.env`、`.git`、密钥、数据库导出文件、整站压缩包等 | 30 |
+| 异常方法 | 常用方法以外的请求，或无法识别的请求，且未成功 | 15 |
+| 常见后台 | `/wp-admin`、`/phpmyadmin` 等地址，且未成功 | 10 |
+| 404 过多 | 10 分钟内达到 20 次，次数可调 | 10 |
+| 请求过快 | 1 分钟内达到 300 次，次数可调 | 10 |
+| 脚本扩展名 | `.php`、`.asp`、`.jsp` 等，且未成功 | 5 |
+
+- “未成功”指状态为 4xx，不含 401，因此网站真实的后台不会被识别为扫描。仍有误判时，将地址填入“不检查的地址”。
+- 404 过多和请求过快，每个时段只记录一次。次数在内存中累计，重启后重新开始。
+- 自称搜索引擎的来源先反查域名，再由域名查回地址，两次一致才算核实。核实后不计分、不保存，只计总次数。支持下列搜索引擎：
+
+  | 搜索引擎 | 域名结尾 | 依据 |
+  |---|---|---|
+  | Google | `.googlebot.com`、`.google.com` | [官方说明](https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests) |
+  | 必应 | `.search.msn.com` | [官方说明](https://blogs.bing.com/webmaster/2012/08/31/how-to-verify-that-bingbot-is-bingbot) |
+  | Yandex | `.yandex.ru`、`.yandex.net`、`.yandex.com` | [官方说明](https://yandex.com/support/webmaster/en/robot-workings/check-yandex-robots.html) |
+  | Apple | `.applebot.apple.com` | [官方说明](https://support.apple.com/en-ae/119829) |
+  | 百度 | `.baidu.com`、`.baidu.jp` | [官方说明](https://ziyuan.baidu.com/college/articleinfo?id=1198)未能打开核对，域名结尾依据[第三方文章](https://cloud.tencent.com/developer/article/2162543) |
+
+- 花瓣、搜狗等其他爬虫没有查到官方的核实方法，与普通访客同样处理：正常抓取不记录，命中规则才计分。需要放行时，将其 IP 地址加入白名单。
+- IPv6 按 `/64` 网段合并为一个来源。内网地址不计入。
+- 规则只看访问日志，请求正文中的内容无法识别。
+
+### 风险分规则
+
+- 一次访问命中多条规则时，只按分数最高的一条计分。
+- 风险分随时间下降，默认每 3 天减半。
+- 达到 40 分为中风险，100 分为高风险，200 分为严重风险，低于 40 分为低风险。
+- 请求过快最多计到高风险分数线的一半，仅凭这一条不会达到高风险，避免误伤共用网络的多个用户。
+- 同一来源同一天命中相同规则时，最多保存 50 条记录，也最多计 50 次分。
+
+修改分数、分数线或减半时间后，已有来源在下一次读取日志时重新计分。
+
+### 试算
+
+在“风险规则”中修改分数，或在“自动封禁”中编辑规则，然后点击“试算”。结果包括修改前后各风险等级的来源数，以及会多封禁、少封禁和封禁时长改变的来源。试算不写入数据库，也不发送告警。
+
+- 按所选时间内任一时刻是否达到规则判断。时长翻倍不计入。
+- 正在编辑的规则总按启用计算，其他规则按当前是否启用计算。“自动封禁”关闭时同样可以试算。
+- 只重新计算已保存的记录。“404 过多的次数”“请求过快的次数”和“不检查的地址”决定哪些访问会被记录，无法试算。
 
 ## 安装和开关
 
-```bash
-pip install vendor/*.whl
-```
+需要协议 0.1 和安全防护插件 0.1.9 以上。支持 SQLite、PostgreSQL、MySQL 和 MariaDB，创建插件时无需参数。
 
 ```python
-kit = Kit(Site(), [Example()])
+kit = Kit(Site(), [Safety(...), Security()])
 ```
 
-要协议 0.1、框架 0.1.25。数据库用 SQLite、PostgreSQL、MySQL 8 或 MariaDB 都行，不用参数。
+1. 填写“访问日志”（`security_log`），填写后开始读取。
+2. 确认站点程序对该文件及其所在文件夹有读取权限，只读即可。
+3. 确认日志为 nginx 的 `combined` 格式，行尾可以有额外的栏，例如访问统计的“站长标记”。有和没有这一栏的行可以混在同一个文件中，这一栏的内容不保存也不显示，站长的访问同样检查和计分。
+4. 确认日志中记录的是访客的真实地址。网站前面有代理或 CDN 时，需先在网站服务器上还原真实地址，否则封禁会作用于代理。日志中只有内网地址时，页面和告警会提示。
+5. 仅记录一段时间，确认没有误判后，再将安全防护的“可疑来源处理方式”（`safety_ban`）改为执行封禁。
 
-不要它：从清单里去掉，重启。
+停用：从清单中移除插件，然后重启。安全防护可以保留。
+
+### 日志读取
+
+- 每 5 分钟从上次的位置继续读取，每批约 1 MB，每次最多读取 20 秒，未读完的下次继续。
+- 日志轮换时先读完旧文件，支持改名和先复制再清空两种方式。读取位置和记录一起保存，中断后不会遗漏或重复。已压缩的日志不读取。
+- 首次读取会从头读取当前日志文件，早于记录保留天数的内容跳过。
+- 每天最多新增 2000 个来源、保存 10,000 条记录，超出部分只计入总数。
+- 无法读取日志或处理出错时，网站和后台不受影响，并发送一条告警。
+
+### 封禁
+
+封禁由安全防护插件执行，两个插件共用同一份封禁记录。
+
+- “可疑来源处理方式”为 `watch` 时只记录封禁，为 `enforce` 时执行。改为 `enforce` 后，此前只记录的封禁不会自动执行，需在封禁列表中点击“执行封禁”。
+- 封禁在站点检查 `safety.banned` 的位置生效，通常是后台接口。网页由网站服务器直接提供，不受影响。
+- 解除封禁后，此前的记录不再触发自动封禁，出现新的可疑访问后重新累计。
+- 站点提供 `step_up` 时，解除封禁、修改封禁和加入白名单需要验证身份。
+- 白名单优先于所有封禁。白名单中的来源不记录、不计分，即使所在的 IP 段被封禁也能访问，保留到移除为止。
+- 封禁、修改、解除、白名单和自动封禁规则的改动，都记入安全防护的操作日志。
+
+手动封禁：
+
+- 时长可选 1 小时、1 天、7 天、30 天或永久，也可自定义，最短 1 分钟，最长 3650 天。永久封禁在列表中单独标出，可单独筛选。
+- 可封禁单个地址或 IP 段，例如 `203.0.113.0/24`，不需要先有可疑访问记录。IPv6 按 `/64` 封禁。
+- IP 段最大为 IPv4 `/16`、IPv6 `/48`。超过 256 个地址需再次确认。所有生效中的 IP 段合计最多 262,144 个地址。
+- 不能封禁内网地址，也不能封禁自己正在使用的地址和包含它的 IP 段。
+- 每条封禁可填写原因。时长和原因可随时修改，新时长从修改时算起。可多选后批量解除。
+- 解除来源的封禁时，如果封禁的是整个 IP 段，则整段一起解除。
+
+自动封禁：
+
+- 默认关闭，没有内置规则。先在“自动封禁”中添加规则，再开启“自动封禁”（`security_auto`）。
+- 每条规则可设置风险等级、累计次数和统计时间，同时设置时须全部满足。累计次数可限定只计哪几种规则。最多添加 20 条，每条可单独停用。
+- 每条规则单独设置时长，可设为永久。开启“再次触犯时长翻倍”后，每多一次封禁时长加倍，最长 3650 天。
+- 同时达到多条规则时，按时长最久的执行。来源已在封禁中时不重复封禁，到期后再重新判断。
+- 请求过快不作为自动封禁的依据，避免误伤共用网络的多个用户。
+- 只封禁单个来源，不会自动封禁 IP 段。
+
+### 多人管理
+
+- 查看、查看完整 IP 地址、封禁和白名单、自动封禁规则是四种单独的权限。分数和自动封禁的开关使用站点自己的设置权限。
+- 封禁、白名单、规则和“已处理”旁显示操作人的名称，需站点提供 `people`。每次操作同时记入安全防护的操作日志，日志中的名称由创建安全防护时的 `actor` 决定。
+- 修改封禁或规则时，如果其他人已先修改，会提示刷新后再试，不会覆盖。同一地址不会重复封禁。
+- 封禁的地址近 30 天内有其他管理员使用过安全中心时，会提示人数，确认后才能封禁。自动封禁会跳过这些地址，仍正常计分和告警。
+- 只能识别使用过安全中心的人。其他能登录后台但没有打开过安全中心的人无法识别，请将他们的固定地址加入白名单。安全防护自身因登录失败等原因的封禁也不受此保护。
+- 高风险告警由告警插件发送给所有有 `alerts:read` 权限的人，每周简报发送给所有有 `security:read` 权限的人。
+
+### 查看完整 IP 地址
+
+没有 `security:address` 权限的人，看到的 IPv4 地址只保留前两段，例如 `203.0.*.*`，IPv6 只保留前两组。地址在服务器上打码后才返回，涉及来源列表、详情、封禁、白名单和试算。
+
+- 请求地址和浏览器标识中出现的 IP 地址同样打码。
+- 封禁原因、白名单备注和规则名称中填写的 IP 地址，保存前就会打码，因此操作日志和安全防护的页面中也没有完整地址。
+- 有 `security:edit` 时仍可封禁、解除封禁和加入白名单，但只能对列表中已有的来源和封禁操作。
+- 按 IP 地址搜索、手动填写地址封禁或加入白名单，需要 `security:address`。否则反复尝试不同的地址或 IP 段，就能推算出完整地址。
+- 告警和每周简报只有数量，不含 IP 地址。
+
+### 显示页面
+
+安装了插件管理的站点，在后台安装后即可使用。自行接入时：
+
+```js
+import security from 'eavekit-security-web/page.js'
+```
+
+将 `security(host)` 放进 `createKit` 的 `plugins`。今天的可疑访问可放在首页、侧边栏和弹窗，位置在站点中调整。站点提供 `host.saveSetting` 时，试算后可直接保存设置。
 
 ## 依赖
 
-没有。
+- 必须安装：安全防护插件 0.1.9 以上，使用其中的 `vault`（加密地址、生成来源标记）和 `safety`（封禁、白名单、操作日志）。
+- 可选：安装告警插件后，高风险来源和日志异常会发送告警。每个风险等级合并为一条，不会按来源逐条发送。
+- 可选：站点提供 `people` 时发送每周简报，并显示操作人的名称。
+- 提供给其他插件：在 `monitor.checks` 中报告日志异常、高风险来源和严重风险来源。
+
+除服务器自身的 DNS 查询外，不连接任何外部服务。只有自称搜索引擎且命中规则的地址会反查域名。
 
 ## 设置
 
-| 键 | 名字 | 默认 | 说明 |
+| 键 | 名称 | 默认 | 说明 |
 |---|---|---|---|
-| `example_max` | 最大条数 | 100 | 达到后不能再添加，0 到 10000 |
+| `security_log` | 访问日志 | 空 | 网站服务器上访问日志的路径，nginx `combined` 格式。留空则不读取 |
+| `security_days` | 记录保留天数 | 30 | 可疑访问记录和来源地址到期后删除，1 到 365 |
+| `security_auto` | 自动封禁 | 关 | 按安全中心中的自动封禁规则封禁。是否执行由安全防护的 `safety_ban` 决定 |
+| `security_skip` | 不检查的地址 | 空 | 网站自己的后台和脚本地址，多个用逗号分隔，可用 `*` 代替任意文字，每条最多两个，例如 `/admin*`。路径穿越和注入仍会检查 |
+| `security_weekly` | 每周简报 | 开 | 每周一 9:00 发送给有查看权限的人 |
+| `security_missing` | 404 过多的次数 | 20 | 同一来源 10 分钟内达到此次数时记录，5 到 10,000 |
+| `security_fast` | 请求过快的次数 | 300 | 同一来源 1 分钟内达到此次数时记录，30 到 100,000 |
+| `security_p_climb` | 路径穿越的分数 | 40 | 每条记录计几分，0 则不计分，最高 500，下同 |
+| `security_p_inject` | 注入特征的分数 | 40 | 同上 |
+| `security_p_secret` | 敏感文件的分数 | 30 | 同上 |
+| `security_p_method` | 异常方法的分数 | 15 | 同上 |
+| `security_p_admin` | 常见后台的分数 | 10 | 同上 |
+| `security_p_missing` | 404 过多的分数 | 10 | 同上 |
+| `security_p_script` | 脚本扩展名的分数 | 5 | 同上 |
+| `security_p_fast` | 请求过快的分数 | 10 | 同上，总分最多计到高风险分数线的一半 |
+| `security_half` | 风险分减半时间 | 3 | 单位为天，1 到 30 |
+| `security_middle` | 中风险分数线 | 40 | 1 到 10,000 |
+| `security_high` | 高风险分数线 | 100 | 须大于中风险分数线，2 到 10,000 |
+| `security_severe` | 严重风险分数线 | 200 | 须大于高风险分数线，3 到 10,000 |
 
 ## 权限
 
 | 键 | 能做什么 | 建议给谁 |
 |---|---|---|
-| `example:edit` | 添加示例 | 普通成员 |
+| `security:read` | 查看可疑访问、封禁、白名单和规则，进行试算，接收每周简报。IP 地址打码显示 | 管理员 |
+| `security:address` | 查看完整 IP 地址，按 IP 地址搜索，须同时有 `security:read` | 需要追查来源的少数人 |
+| `security:edit` | 封禁、解除封禁、标为已处理、管理白名单，须同时有 `security:read`。手动填写 IP 地址时还须有 `security:address` | 处理日常问题的人 |
+| `security:rules` | 添加、修改、删除自动封禁规则，须同时有 `security:read` | 负责制定规则的人 |
+
+修改设置需要站点自己的设置权限。
 
 ## 接口
 
 | 接口 | 谁能调 | 做什么 |
 |---|---|---|
-| `GET /example` | 登录 | 列出来 |
-| `POST /example` | `example:edit` | 写一条，内容放在请求体的 `text`，最多 200 字，满了回 409 |
+| `GET /security` | `security:read` | 返回今天和近 30 天的次数、各风险等级的来源数、风险最高的 5 个来源 |
+| `GET /security/sources` | `security:read` | 列出访问来源，风险分高的在前，每次 50 个。`level` 为风险等级，`skip` 为跳过的数量 |
+| `POST /security/find` | `security:address` | 按 IP 地址查找来源，`address` 放在请求体中，不会留在访问日志里 |
+| `GET /security/sources/{tag}` | `security:read` | 返回单个来源的风险分构成和最近 50 条记录 |
+| `GET /security/sources/{tag}/visits` | `security:read` | 继续列出更早的记录，`before` 为最后一条的编号 |
+| `POST /security/sources/{tag}/ban` | `security:edit` | 封禁，`seconds` 为时长，永久时改填 `forever`，`reason` 为原因。不能封禁自己正在使用的地址 |
+| `POST /security/sources/{tag}/lift` | `security:edit` | 解除封禁，封禁的是 IP 段时整段解除 |
+| `POST /security/sources/{tag}/allow` | `security:edit` | 将来源加入白名单并解除已有封禁，`note` 为备注 |
+| `POST /security/sources/{tag}/handled` | `security:edit` | 标为已处理，出现新的可疑访问前不再告警 |
+| `GET /security/bans` | `security:read` | 列出未解除的封禁，新的在前，每次 50 条。`forever` 为只看永久，`skip` 为跳过的数量 |
+| `POST /security/bans` | `security:edit`、`security:address` | 封禁 IP 地址或 IP 段，`address` 为地址，其余同上。超过 256 个地址，或有其他管理员在使用时，须带 `sure` |
+| `POST /security/bans/check` | `security:edit`、`security:address` | 封禁前查看包含的地址数，以及近 30 天使用过的其他管理员人数 |
+| `POST /security/bans/find` | `security:address` | 查找封禁某个 IP 地址的记录，`address` 放在请求体中 |
+| `POST /security/bans/lift` | `security:edit` | 批量解除，`ids` 为封禁编号，每次最多 200 条 |
+| `POST /security/bans/{ban}` | `security:edit` | 修改封禁，`seconds` 或 `forever` 为新时长，`reason` 为原因，`enforce` 将只记录的改为执行，`mark` 为列表中返回的值，用于发现他人的修改 |
+| `GET /security/auto` | `security:read` | 列出自动封禁规则 |
+| `POST /security/auto` | `security:rules` | 添加或修改自动封禁规则，`id` 为 0 时添加，修改时 `version` 须与当前一致 |
+| `POST /security/auto/{rule}/remove` | `security:rules` | 删除自动封禁规则，已有封禁不变 |
+| `GET /security/allow` | `security:read` | 列出白名单 |
+| `POST /security/allow` | `security:edit`、`security:address` | 加入白名单并解除已有封禁，`address` 为 IP 地址，`note` 为备注 |
+| `POST /security/allow/{tag}/remove` | `security:edit` | 移出白名单 |
+| `GET /security/rules` | `security:read` | 返回当前的分数和分数线 |
+| `POST /security/trial` | `security:read` | 试算，`values` 为要修改的设置，`rules` 为要比较的自动封禁规则，`days` 为天数。只读 |
 
 ## 数据表
 
 | 表 | 存什么 | 有没有个人信息 |
 |---|---|---|
-| `example_items` | 内容、谁写的 | 有，内容是人写的 |
+| `security_source` | 可疑来源：来源标记、IP 地址、首次和最近时间、次数、风险分、是否已处理 | 有，IP 地址加密保存 |
+| `security_hit` | 可疑访问记录：时间、命中的规则、请求方法、地址、状态、浏览器标识 | 可能有，请求地址由访问者填写。密码、令牌等替换为 `***` 后保存 |
+| `security_allow` | 白名单：来源标记、IP 地址、备注、添加时间 | 有，IP 地址加密保存 |
+| `security_ban` | 从安全中心发起的封禁：封禁编号、来源标记、IP 地址或 IP 段、触发的规则、时间 | 有，IP 地址加密保存 |
+| `security_rule` | 自动封禁规则：名称、条件、时长、是否启用 | 没有 |
+| `security_staff` | 使用过安全中心的人：用户编号、来源标记、最近时间 | 有，不含 IP 地址，30 天后删除 |
+| `security_day` | 每日总数：可疑访问、来源、各规则、已核实的搜索引擎 | 没有，不含来源 |
+| `security_mark` | 日志读取位置 | 没有 |
 
-每小时清掉空的。
+- 来源和记录按 `security_days` 删除，默认 30 天。白名单保留到移除为止。每日总数保留 400 天。
+- 封禁中的 IP 地址不受 `security_days` 影响：永久封禁保留到解除，限时封禁保留到到期。此后由安全防护按自己的保留天数清理，地址随之删除。
+- 加密密钥由安全防护保管，不在数据库中。更换密钥时，地址随安全防护一起重新加密。
+- 保存前先解码，再替换名称像密码、令牌、密钥、会话、验证码的参数值，以及较长的随机字符串。名称不常见的参数无法识别，可能原样保存。
+- 地址和浏览器标识只按纯文本显示，不会生成链接，也不会执行其中的代码。
+- 访问日志文件本身包含访客地址，保留时间由网站决定。
 
 ## 停用和移除
 
-去掉插件后表还在，重新装上照常用。不再要了，先备份，再删 `example_items` 表。
+停用后数据表保留，已有的封禁和白名单在安全防护中继续生效。需要取消时，先解除封禁、移出白名单，再停用。重新安装后从上次的位置继续读取；如果该日志已被压缩，则从当前日志的开头读取。
+
+不再使用时，先备份，再删除上面八张表。
+
+## 资源占用
+
+在 4 核 x86 云端容器中使用 Python 3.13、SQLite 和自造的日志测得，内存为整个进程（框架和插件）的最高值：
+
+| 情况 | 处理器时间 | 内存 |
+|---|---|---|
+| 启动后，读取日志前 | | 85 MB |
+| 首次读取 50 MB、约 25 万行，可疑访问占 2% | 约 3 秒 | 最高 91 MB |
+| 同样大小，可疑访问占 60% | 约 9 秒 | 最高 93 MB |
+| 没有新日志时，每 5 分钟一次 | 约 0.03 秒 | 不增加 |
+| 保存了 30 万条记录、6 万个来源后，每 5 分钟一次 | 约 1 秒 | 最高 123 MB |
+| 同上，另启用 5 条自动封禁规则，且所有来源都需要判断 | 约 3 秒 | 最高 123 MB |
+| 同上，试算近 30 天 | 约 3 秒 | 最高 123 MB |
+| 封禁一个 `/16`，共 65,536 个地址 | 约 1 秒 | 最高 123 MB |
+
+30 万条记录和 6 万个来源是默认保留 30 天能达到的上限。读取只使用一个处理器核心。没有在 2 核 2G 的服务器上测过，处理器较慢时用时相应延长，内存基本不变。使用 PostgreSQL 时，数据库自身的占用不在其中。
+
+重新测量：`python tests/measure.py 50 2`，两个数分别为日志大小（MB）和可疑访问的百分比。
 
 ## 升级记录
 
 ### 0.1.0
 
-第一版，没有升级步骤。
+各版本的更新内容、升级方法和能否回退，见 [CHANGELOG.md](CHANGELOG.md)。
 
-## 动手改
+## 开发
 
 ```bash
 pip install vendor/*.whl
@@ -117,11 +287,16 @@ pip install --find-links vendor -e '.[dev]'
 pytest && (cd web && node --test)
 ```
 
-换成 PostgreSQL、MySQL 再测一遍。它会清空那个库，只能指向空库：
+测试使用自带的安全防护替身。环境中安装了安全防护 0.1.9 以上时，同一批测试会再用真实的插件运行一遍。
+
+使用 PostgreSQL、MySQL 或 MariaDB 测试时，会清空目标数据库，只能指向专用的空库：
 
 ```bash
 EAVEKIT_TEST_DB=postgresql+psycopg://用户:密码@127.0.0.1/空库 pytest
-EAVEKIT_TEST_DB="mysql+pymysql://用户:密码@127.0.0.1/空库?charset=utf8mb4" pytest
 ```
 
-[怎么测](https://github.com/eavekit/eavekit/blob/main/docs/test-a-plugin.md) · [怎么发版](https://github.com/eavekit/eavekit/blob/main/docs/release.md)
+[测试方法](https://github.com/eavekit/eavekit/blob/main/docs/test-a-plugin.md) · [发版方法](https://github.com/eavekit/eavekit/blob/main/docs/release.md)
+
+## 许可证
+
+[Apache-2.0](LICENSE)
