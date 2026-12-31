@@ -326,7 +326,7 @@ def allowed(db, tools: Tools) -> list[dict]:
 
 def permit_source(db, tools: Tools, tag: str, note: str, user: Any) -> str:
     if not (ip := tools.address(one(db, tag).address)):
-        raise Refuse("地址无法解密，不能加入白名单", 409)
+        raise Refuse("地址无法解密，不能加入白名单。请检查主密钥是否已更换", 409)
     return permit(db, tools, ip, note, user)
 
 
@@ -344,7 +344,7 @@ def permit(db, tools: Tools, ip: str, note: str, user: Any) -> str:
 
 def forbid(db, tools: Tools, tag: str, user: Any) -> None:
     if not db.execute(delete(allow).where(allow.c.tag == tag)).rowcount:
-        raise Refuse("此地址不在白名单中", 404)
+        raise Refuse("此地址不在白名单中，可能已被移除", 404)
     tools.safety.distrust(db, tag, user)
 
 

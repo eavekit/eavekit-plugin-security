@@ -9,7 +9,7 @@ const QUICK = [[3600, '1 小时'], [86400, '1 天'], [604800, '7 天'], [2592000
 const date = d => { const [, m, n] = d.split('-').map(Number); return `${m} 月 ${n} 日` }, short = d => d.split('-').slice(1).map(Number).join('/')
 // 打了码的地址会重样，后面带上来源编号才分得清
 const name = x => x.address.includes('*') && x.tag ? `${x.address}（${x.tag.slice(0, 6)}）` : x.address || '地址无法解密', badge = x => h('span', { class: ['level', x.level] }, `${LEVELS[x.level]}风险 ${x.score}`)
-const others = n => n > 0 ? `近 30 天有 ${n} 位其他管理员在此使用过安全中心，封禁后对方可能无法进入后台。` : ''
+const others = n => n > 0 ? `近 30 天有 ${n} 位其他管理员在此地址使用过安全中心，封禁后对方可能无法进入后台。` : ''
 const banned = b => `${b.enforced ? '已封禁' : '仅记录封禁'}${b.range ? `（IP 段 ${b.range}）` : ''}，${b.forever ? '永久' : `至 ${stamp(b.until)}`}`
 // 封多久：how 是选的哪一项，own 和 unit 是自己填的
 const LONG = { how: 604800, own: 3, unit: 86400 }
@@ -149,7 +149,7 @@ export const createPage = host => {
       h('p', { class: 'acts' }, [h('b', s.on ? '自动封禁已开启' : '自动封禁已关闭，以下规则不会执行'), host.saveSetting && ruler() && (s.on
         ? k.act('关闭', async () => { await host.saveSetting('security_auto', false); await it.loadAuto(); k.say('已关闭自动封禁') })
         : k.sure('on', '开启', '建议先试算，确认没有误判', '开启', async () => { await host.saveSetting('security_auto', true); await it.loadAuto(); k.say('已开启自动封禁') }))]),
-      !x && (some.length ? h('ul', some.map(a => k.row(a.id, a.name, [`${when(a)}，封禁${a.forever ? '：永久' : ` ${long(a.seconds)}`}${a.grow && !a.forever ? '，再次触犯时长翻倍' : ''}`, !a.enabled && '已停用', a.by && `最近由 ${a.by} 修改`], ruler() ? [
+      !x && (some.length ? h('ul', some.map(a => k.row(a.id, a.name, [`${when(a)}，封禁${a.forever ? '：永久' : ` ${long(a.seconds)}`}${a.grow && !a.forever ? '，再次触犯时，时长翻倍' : ''}`, !a.enabled && '已停用', a.by && `最近由 ${a.by} 修改`], ruler() ? [
         k.act(a.enabled ? '停用' : '启用', async () => { await save({ ...a, enabled: !a.enabled }); k.say(a.enabled ? '已停用规则' : '已启用规则') }),
         k.button('编辑', () => { s.tried = null; k.s.edit = { ...a, kinds: [...a.kinds], ...split(a.seconds) } }),
         k.sure(a.id, '删除', '删除后不再按此规则封禁，已有封禁不变', '删除', async () => { await it.dropAuto(a.id); k.say('已删除规则') })] : []))) : k.none('暂无规则')),
@@ -164,7 +164,7 @@ export const createPage = host => {
         x.times > 0 && h('fieldset', [h('legend', '累计哪些规则，不选则任意一种都计入'), h('div', { class: 'acts' }, Object.entries(KINDS).filter(([key]) => key !== 'fast').map(([key, text]) => h('label', { key }, [
           h('input', { type: 'checkbox', checked: x.kinds.includes(key), onChange: e => set('kinds', e.target.checked ? [...x.kinds, key] : x.kinds.filter(n => n !== key)) }), ` ${text}`])))]),
         h('div', { class: 'grid' }, [...picker(k, x), range(k)]),
-        x.how !== 'forever' && h('label', { class: 'check' }, [h('input', { type: 'checkbox', checked: x.grow, onChange: e => { x.grow = e.target.checked } }), ' 再次触犯时长翻倍']),
+        x.how !== 'forever' && h('label', { class: 'check' }, [h('input', { type: 'checkbox', checked: x.grow, onChange: e => { x.grow = e.target.checked } }), ' 再次触犯时，时长翻倍']),
         h('div', { class: 'acts' }, [h('button', { class: 'main', disabled: k.s.busy }, '保存'), k.act('试算', () => it.tryAuto(body()), { disabled: !x.level && !(x.times > 0) }), k.button('取消', () => { k.s.edit = null; s.tried = null })])]),
       x && result(k)]
   }
@@ -196,7 +196,7 @@ export const createPage = host => {
     const some = (title, total, items) => h('div', [h('h3', `${title} ${total} 个`), total ? h('ul', items.map(x => h('li', { key: x.tag }, [h('div', { class: 'what' }, [h('b', name(x)), h('small', x.was === x.now ? `最高风险分 ${x.now}` : `最高风险分 ${x.was} → ${x.now}`), h('small', `${ban(x.was_ban)} → ${ban(x.now_ban)}`)]), h('span', { class: ['level', x.level] }, `${LEVELS[x.level]}风险`)]))) : k.none('暂无变化'), total > items.length && k.none(`仅显示前 ${items.length} 个`)])
     return h('div', { class: 'tried' }, [
       h('p', t.sources ? `近 ${t.days} 天共 ${t.sources} 个访问来源。按自动封禁已开启计算，当前会封禁 ${t.bans_before} 个，修改后会封禁 ${t.bans_after} 个。` : '所选时间内暂无可疑访问'),
-      t.sources > 0 && h('table', [h('thead', h('tr', ['最高等级', '当前', '修改后'].map(n => h('th', { scope: 'col' }, n)))), h('tbody', Object.entries(LEVELS).map(([key, text]) => h('tr', { key }, [text, t.before[key], t.after[key]].map(n => h('td', n)))))]),
+      t.sources > 0 && h('table', [h('thead', h('tr', ['最高风险等级', '当前', '修改后'].map(n => h('th', { scope: 'col' }, n)))), h('tbody', Object.entries(LEVELS).map(([key, text]) => h('tr', { key }, [text, t.before[key], t.after[key]].map(n => h('td', n)))))]),
       t.sources > 0 && h('div', { class: 'two' }, [some('多封禁', t.more_total, t.more), some('少封禁', t.fewer_total, t.fewer), t.other_total > 0 && some('时长变化', t.other_total, t.other)])])
   }
 

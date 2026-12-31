@@ -83,7 +83,7 @@ def look(db, tools: Tools, text: str, user: Any) -> dict:
 def ban_source(db, tools: Tools, tag: str, *args: Any, **more: Any) -> dict:
     """封一个可疑来源。"""
     if not (ip := tools.address(service.one(db, tag).address)):
-        raise Refuse("地址无法解密，不能封禁", 409)
+        raise Refuse("地址无法解密，不能封禁。请检查主密钥是否已更换", 409)
     return add(db, tools, ip, *args, **more)
 
 
@@ -171,7 +171,7 @@ def save_auto(db, a: rules.Auto, tools: Tools, user: Any) -> int:
     by = {"version": a.version + 1, "by": user.id}
     if a.id:
         if not db.scalar(select(auto.c.id).where(auto.c.id == a.id)):
-            raise Refuse("规则不存在", 404)
+            raise Refuse("规则不存在，可能已被删除，请刷新后再试", 404)
         if not db.execute(update(auto).where(auto.c.id == a.id, auto.c.version == a.version).values(**values, **by)).rowcount:
             raise Refuse("此规则已被其他人修改，请刷新后再试", 409)
     else:
@@ -186,7 +186,7 @@ def save_auto(db, a: rules.Auto, tools: Tools, user: Any) -> int:
 def drop_auto(db, number: int, tools: Tools, user: Any) -> None:
     name = db.scalar(select(auto.c.name).where(auto.c.id == number))
     if name is None:
-        raise Refuse("规则不存在", 404)
+        raise Refuse("规则不存在，可能已被删除，请刷新后再试", 404)
     db.execute(delete(auto).where(auto.c.id == number))
     tools.safety.audit(db, user, "security.rule.remove", name)
 
