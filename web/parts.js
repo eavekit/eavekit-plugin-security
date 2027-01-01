@@ -21,7 +21,7 @@ export const ago = t => {
 /** 字节数，按 1024 换算 */
 export const size = n => n < 1024 ? `${n} B` : n < 1 << 20 ? `${Math.round(n / 1024)} KB` : `${(n < 1 << 30 ? n / (1 << 20) : n / (1 << 30)).toFixed(1).replace('.0', '')} ${n < 1 << 30 ? 'MB' : 'GB'}`
 /** 输入框下面的说明 */
-export const hint = text => h('small', { class: 'hint' }, text)
+export const hint = text => h('small', { class: 'ek-hint' }, text)
 
 const STRIP = /^(notice|top)$|\.(start|end)$/ // 只有窄窄一条的位置
 
@@ -47,14 +47,14 @@ export const page = (plugin, title, { state = {}, load, view, fresh = false, eve
       get strip() { return STRIP.test(props.place) }, get place() { return props.place }, shut: () => props.close?.(),
       s, say, run, soon, look, button,
       act: (text, what, more) => button(text, () => run(what), more),
-      main: (text, what, more) => button(text, () => run(what), { class: 'main', ...more }),
+      main: (text, what, more) => button(text, () => run(what), { class: 'ek-main', ...more }),
       /** 收不回来的，先问一句。id 在这一页里不能重 */
       sure: (id, text, why, yes, what, more = {}) => s.ask === id
-        ? h('span', { class: 'ask', role: 'group', 'aria-label': why }, [h('span', why), button(yes, () => run(what), { class: 'main' }), button('取消', () => {})])
+        ? h('span', { class: 'ek-ask', role: 'group', 'aria-label': why }, [h('span', why), button(yes, () => run(what), { class: 'ek-main' }), button('取消', () => {})])
         : h('button', { type: 'button', disabled: s.busy, ...more, onClick: () => { say(''); Object.assign(s, { ask: id, wrong: '' }) } }, text),
       tabs: (now, items, pick) => h('nav', items.map(([key, name]) => h('button', { type: 'button', key, 'aria-pressed': key === now, onClick: () => { s.ask = ''; pick(key) } }, name))),
-      none: text => h('p', { class: 'none' }, text),
-      row: (key, name, notes, acts = []) => h('li', { key }, [h('div', { class: 'what' }, [h('b', name), ...[notes].flat().filter(Boolean).map(t => typeof t === 'string' ? h('small', t) : t)]), h('div', { class: 'acts' }, acts)]),
+      none: text => h('p', { class: 'ek-none' }, text),
+      row: (key, name, notes, acts = []) => h('li', { key }, [h('div', { class: 'ek-what' }, [h('b', name), ...[notes].flat().filter(Boolean).map(t => typeof t === 'string' ? h('small', t) : t)]), h('div', { class: 'ek-acts' }, acts)]),
       field: (name, more, tag = 'input', inside) => h('label', [h('span', name), h(tag, more, inside)])
     }
     const back = () => { if (!document.hidden && s.ready && !s.busy && !s.ask && !document.activeElement?.matches('input, textarea')) load(k).catch(() => {}) }
@@ -66,9 +66,9 @@ export const page = (plugin, title, { state = {}, load, view, fresh = false, eve
       const inside = s.ready && view(k), quiet = small && k.strip
       if (small && !inside && (quiet || !s.wrong) && !s.said) return null
       return h('div', { 'data-plugin': plugin }, [
-        !quiet && h('h2', { class: { brief: small } }, title),
-        h('p', { class: 'wrong', role: 'alert' }, [s.wrong, s.wrong && !s.ready && [' ', button('重试', look)]]),
-        h('p', { class: 'said', role: 'status' }, [s.said, s.undo && [' ', button('撤销', () => { const undo = s.undo; run(undo) })]]),
+        !quiet && h('h2', { class: { 'ek-brief': small } }, title),
+        h('p', { class: 'ek-wrong', role: 'alert' }, [s.wrong, s.wrong && !s.ready && [' ', button('重试', look)]]),
+        h('p', { class: 'ek-said', role: 'status' }, [s.said, s.undo && [' ', button('撤销', () => { const undo = s.undo; run(undo) })]]),
         inside || (!small && !s.ready && !s.wrong && k.none('正在加载'))
       ])
     }
@@ -80,5 +80,5 @@ const SIGN = { a: '+ ', d: '- ', g: '  ' }
 export const changes = parts => {
   const all = parts.flatMap(p => p.lines), count = t => all.filter(l => l[0] === t).length
   return [h('p', count('a') || count('d') ? `新增 ${count('a')} 行，删除 ${count('d')} 行` : '没有更改，与已发布版本相同'),
-    h('div', { class: 'diff', tabindex: 0, role: 'region', 'aria-label': '更改内容' }, parts.flatMap(p => [h('b', p.path.split('/').pop()), ...p.lines.slice(0, 300).map(([t, text]) => h('div', { class: t === 'cut' ? 'g' : t }, t === 'cut' ? '⋯' : SIGN[t] + text)), p.lines.length > 300 && h('div', { class: 'g' }, `还有 ${p.lines.length - 300} 行`)]))]
+    h('div', { class: 'ek-diff', tabindex: 0, role: 'region', 'aria-label': '更改内容' }, parts.flatMap(p => [h('b', p.path.split('/').pop()), ...p.lines.slice(0, 300).map(([t, text]) => h('div', { class: `ek-${t === 'cut' ? 'g' : t}` }, t === 'cut' ? '⋯' : SIGN[t] + text)), p.lines.length > 300 && h('div', { class: 'ek-g' }, `还有 ${p.lines.length - 300} 行`)]))]
 }

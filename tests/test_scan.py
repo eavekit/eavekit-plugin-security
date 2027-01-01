@@ -5,7 +5,7 @@ import time
 from datetime import UTC
 
 import pytest
-from conftest import line
+from conftest import line, many
 
 from eavekit_security import rules
 from eavekit_security.rules import Limits, Meter, Recent, Rules, cover, look, scan
@@ -86,7 +86,7 @@ def test_burst_of_404():
 
 def test_too_fast():
     at = "31/Dec/2026:12:00:00 +0800"
-    got = go(*(line("/a.css", status=200, at=at) for _ in range(500)))
+    got = go(*many("/a.css", 500, status=200, at=at))
     assert [(h.kinds, h.number, h.path) for h in got.hits] == [("fast", 300, "")]
 
 
@@ -100,7 +100,7 @@ def test_memory_stays_small():
     for minute in range(50):
         go(line(status=404, at=f"31/Dec/2026:12:{minute:02}:00 +0800"), recent=recent)
     assert len(recent.fast) == 2 and len(recent.missing) == 2
-    got = go(*[line("/.env")] * 500)
+    got = go(*many("/.env", 500))
     assert len([h for h in got.hits if h.kinds == "secret"]) == rules.SAME and got.totals.total() == 502  # 另外两条是 404 过多和过快
 
 
@@ -136,3 +136,28 @@ def test_never_slow(bad):
         scan([line(target), line(ask=bad, status=400), line(agent=bad)], Recent(), Limits(skip=skip), UTC)
         cover(target)
     assert time.perf_counter() - begin < 0.5
+
+
+def test_same_path_counts_once_a_minute():
+    at = lambda second, path="/.env", **more: line(path, at=f"31/Dec/2026:12:{second // 60:02}:{second % 60:02} +0800", **more)
+    seconds = lambda got: [h.at // 1000 % 3600 for h in got.hits]
+    got = go(*(at(s) for s in range(0, 150, 10)))
+    assert seconds(got) == [0, 60, 120] and got.totals.total() == 3  # 一直不停地来，也是一分钟一次
+    recent = Recent()
+    assert seconds(go(at(0), recent=recent)) == [0] and seconds(go(at(59), at(60), recent=recent)) == [60]  # 分几批读也一样
+    other = go(at(0), at(1, "/.git/"), at(2, ip="203.0.113.99"), at(3, status=200), at(4, "/.env?a=1"), at(5, "/.env?password=x1"), at(6, "/.env?password=x2"))
+    assert len(other.hits) == 5  # 换了地址、来源才另算；密码打码以后一样的，也算同一个
+
+
+def test_repeats_still_count_towards_404_and_speed():
+    got = go(*[line("/nothing", at="31/Dec/2026:12:00:00 +0800")] * 40, missing=20, fast=30)
+    assert sorted((h.kinds, h.number) for h in got.hits) == [("fast", 30), ("missing", 20)]
+
+
+def test_memory_of_repeats_is_bounded(monkeypatch):
+    monkeypatch.setattr(rules, "MOST_IPS", 50)
+    recent = Recent()
+    go(*many("/.env", 500), recent=recent)
+    assert len(recent.same) == 50
+    go(line("/.env", at=5), recent=recent)
+    assert len(recent.same) == 1

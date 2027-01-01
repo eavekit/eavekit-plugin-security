@@ -4,12 +4,12 @@ import time
 from datetime import timedelta
 
 import pytest
-from conftest import line, stamp
+from conftest import line, many, stamp
 from eavekit import check
 from eavekit.testing import Me
 from sqlalchemy import func, select, update
 
-from eavekit_security import bans, engines, rules, service, store
+from eavekit_security import bans, engines, rules, service, store, trust
 from eavekit_security.engines import Engines
 
 A, B = "203.0.113.7", "198.51.100.8"
@@ -79,7 +79,7 @@ def test_failure_in_the_middle_loses_nothing(lab, monkeypatch):
 
     monkeypatch.setattr(service.sql, "put", broken)
     lab.feed(line("/.env"))
-    assert lab.top() == [] and lab.plugin.wrong
+    assert lab.top() == [] and lab.plugin.wrongs()
     got = lab.feed()
     assert got["days"][-1]["hits"] == 1 and got["wrong"] == "" and lab.top()[0]["hits"] == 1
 
@@ -89,12 +89,12 @@ def test_limits_per_day(lab, monkeypatch):
     got = lab.feed(*(line("/.env", ip=f"203.0.113.{n}") for n in range(10)))
     assert len(lab.top()) == 3 and got["days"][-1]["hits"] == 10 and got["lost"] == 7
     monkeypatch.setattr(service, "MOST_KEPT", 5)
-    assert lab.feed(*(line("/.env", ip="203.0.113.1") for _ in range(10)))["lost"] == 15
+    assert lab.feed(*many("/.env", 10, ip="203.0.113.1"))["lost"] == 15
 
 
 def test_one_source_keeps_at_most_fifty_alike(lab):
-    lab.feed(*[line("/.env")] * 40)
-    lab.feed(*[line("/.env")] * 40, line("/x.php"))
+    lab.feed(*many("/.env", 40))
+    lab.feed(*many("/.git/", 40), line("/x.php"))
     with lab.site.session() as db:
         kept = dict(tuple(r) for r in db.execute(select(store.hit.c.kinds, func.count()).group_by(store.hit.c.kinds)))
     assert kept["secret"] == rules.SAME and kept["script"] == 1 and lab.top()[0]["hits"] >= 81
@@ -113,7 +113,7 @@ def test_forged_content_comes_out_as_plain_text(lab):
 
 
 def test_detail(lab):
-    lab.feed(line("/.env", at=-60), line("/x.php", at=-1), *(line("/.git/", at=-0.5) for _ in range(49)), *(line("/a.asp", at=-0.2) for _ in range(20)))
+    lab.feed(line("/.env", at=-60), line("/x.php", at=-1), *many("/.git/", 49, at=-0.5), *many("/a.asp", 20, at=-0.2))
     got = lab.me.get(f"/security/sources/{tag(lab)}").json()
     assert {p["kind"]: p["number"] for p in got["parts"]} == {"secret": 50, "script": 21, "missing": 1}
     assert abs(sum(p["score"] for p in got["parts"]) - got["score"]) <= 2
@@ -131,7 +131,7 @@ def test_find_by_address(lab):
 
 
 def test_levels_and_pages(lab):
-    lab.feed(*(line("/.env", ip=f"203.0.113.{n}") for n in range(60)), *(line("/.env", ip=B) for _ in range(8)))
+    lab.feed(*(line("/.env", ip=f"203.0.113.{n}") for n in range(60)), *many("/.env", 8, ip=B))
     first = lab.me.get("/security/sources").json()
     assert first["items"][0]["address"] == B and first["items"][0]["level"] == "severe" and first["more"]
     assert len(lab.me.get("/security/sources?skip=50").json()["items"]) == 11
@@ -191,7 +191,7 @@ def test_cannot_ban_myself(lab, monkeypatch):
 
 def test_allow(lab):
     lab.site.stored["safety_ban"] = "enforce"
-    lab.feed(*[line("/.env")] * 8)
+    lab.feed(*many("/.env", 8))
     one = tag(lab)
     lab.me.post(f"/security/sources/{one}/ban", json={"forever": True})
     assert lab.me.post("/security/allow", json={"address": A, "note": "家里"}).json() == {"tag": one}
@@ -207,7 +207,7 @@ def test_allow(lab):
     assert lab.me.post(f"/security/sources/{one}/ban", json={"forever": True}).status_code == 409
     assert lab.me.post(f"/security/allow/{one}/remove").status_code == 200
     assert lab.me.post(f"/security/allow/{one}/remove").status_code == 404
-    assert lab.me.post("/security/allow", json={"address": "10.0.0.0/8"}).status_code == 422
+    assert lab.me.post("/security/allow", json={"address": "11.0.0.0/8"}).status_code == 422
 
 
 def test_dangerous_steps_need_a_fresh_check(lab):
@@ -253,7 +253,7 @@ def test_pretending_does_not_help(lab, answer):
 
 def test_mixed_source_is_scored(lab):
     lab.plugin.engines.ask = lambda ip: ("crawl-1.googlebot.com", {ip})
-    lab.feed(line("/.env", agent=GOOGLE), line("/.env"))
+    lab.feed(line("/.env", agent=GOOGLE), line("/.git/"))
     assert lab.top()[0]["hits"] == 2
 
 
@@ -324,7 +324,7 @@ def checks(lab):
 
 def test_alerts_are_merged_and_go_away_when_handled(lab):
     assert checks(lab) == {}
-    lab.feed(*(line("/.env", ip=ip) for ip in (A, B, "203.0.113.9") for _ in range(4)), *(line("/.env", ip="203.0.113.10") for _ in range(9)))
+    lab.feed(*(x for ip in (A, B, "203.0.113.9") for x in many("/.env", 4, ip=ip)), *many("/.env", 9, ip="203.0.113.10"))
     assert checks(lab) == {"security high": "3 个访问来源达到高风险，请在安全中心处理", "security severe": "1 个访问来源达到严重风险，请在安全中心处理"}
     lab.me.post(f"/security/sources/{tag(lab)}/handled")
     lab.me.post(f"/security/sources/{tag(lab, B)}/ban", json={"forever": True})
@@ -419,19 +419,20 @@ def test_sealed_with_a_lost_key_still_opens_the_page(lab):
 
 
 def test_functions_do_not_commit(lab):
-    lab.feed(*[line("/.env")] * 9)
+    lab.feed(*many("/.env", 9))
     tools, told, me = lab.plugin.tools(), rules.Rules(), Me(7)
     with lab.site.session() as db, check.no_commit(db):
         service.rescore(db, tools, told)
         bans.save_auto(db, rules.Auto(0, "x", level="high"), tools, me)
-        assert bans.run(db, tools, told) == 1
+        assert bans.run(db, tools, told, False, "2027-01-01") == 1
         bans.lift_source(db, tools, tag(lab), me)
         bid = bans.add(db, tools, "192.0.2.0/30", me, "", seconds=None)["id"]
         bans.change(db, tools, bid, me, bans.listing(db, tools)["items"][0]["mark"], {"seconds": 60})
         bans.lift(db, tools, [bid], me)
         bans.sweep(db, tools)
-        service.permit(db, tools, A, "", me)
-        service.forbid(db, tools, tag(lab), me)
+        trust.permit(db, tools, A, "", me)
+        trust.change(db, tools, tag(lab), True, me)
+        trust.forbid(db, tools, tag(lab), me)
         service.sweep(db, 30, lab.site.clock.date())
 
 

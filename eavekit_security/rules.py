@@ -15,6 +15,7 @@ from urllib.parse import unquote
 KINDS = {"climb": 40, "inject": 40, "secret": 30, "method": 15, "admin": 10, "missing": 10, "fast": 10, "script": 5}
 LEVELS = ("low", "middle", "high", "severe")
 SAME = 50  # 一个来源一天里，命中规则一样的最多存这么多条，也最多计这么多次分
+TWICE = 60_000  # 同一个来源、同一个地址、命中的规则一样，这么多毫秒里只计一次
 MOST_IPS = 50_000  # 内存里一段时间最多记几个来源，多出来的不数快慢
 
 _TEXT = r'[^"\\]*(?:\\.[^"\\]*)*'
@@ -181,6 +182,18 @@ class Recent:
 
     fast: OrderedDict = field(default_factory=OrderedDict)
     missing: OrderedDict = field(default_factory=OrderedDict)
+    same: OrderedDict = field(default_factory=OrderedDict)  # {来源、地址和规则算成的数: 上次计数的时间}
+
+    def again(self, at: int, *what: str) -> bool:
+        """一分钟内计过的返回真。从计数的那次算起，一直不停地来，也是一分钟计一次。"""
+        key = hash(what)
+        if (last := self.same.get(key)) is not None and abs(at - last) < TWICE:
+            return True
+        self.same[key] = at
+        self.same.move_to_end(key)
+        while len(self.same) > MOST_IPS or next(iter(self.same.values())) < at - 2 * TWICE:
+            self.same.popitem(last=False)
+        return False
 
     @staticmethod
     def add(where: OrderedDict, slot: int, source: str) -> int:
@@ -239,7 +252,9 @@ def scan(lines: Iterable[str], recent: Recent, limits: Limits, zone: tzinfo, sin
             continue
         day = datetime.fromtimestamp(at / 1000, zone).date().isoformat()
         if kinds:
-            out.add(Hit(source, ip, at, day, ",".join(kinds), method, cover(target), status, cover_agent(agent)))
+            path, told = cover(target), ",".join(kinds)
+            if not recent.again(at, source, path, told):
+                out.add(Hit(source, ip, at, day, told, method, path, status, cover_agent(agent)))
         # 刚好到线的那一次记一条，这一段里不再记
         if lost == limits.missing:
             out.add(Hit(source, ip, at, day, "missing", method, cover(target), status, cover_agent(agent), lost))
@@ -313,8 +328,22 @@ class Auto:
     hours: int = 24
     seconds: int = 0  # 封多少秒，0 是永久
     grow: bool = False  # 再次触犯时长翻倍
+    most: int = 30 * 86_400  # 翻倍最多翻到多少秒
     version: int = 0
     by: int = 0  # 最近一次改的人
+
+    def length(self, times: int) -> int:
+        """以前被封过 times 次，这次封多少秒，0 是永久。"""
+        return min(self.seconds * 2 ** min(times, 30), max(self.most, self.seconds)) if self.grow else self.seconds
+
+
+# 推荐规则，在页面上点一下才添加，添加后也不启用。次数和时长要调整就改这里，已经添加过的站点不受影响
+SUGGESTED: tuple[Auto, ...] = (
+    Auto(0, "攻击特征", kinds=("climb", "inject"), times=3, hours=24, seconds=86_400, grow=True),
+    Auto(0, "翻找敏感文件", kinds=("secret",), times=3, hours=24, seconds=86_400, grow=True),
+    Auto(0, "批量探测", kinds=("admin", "script"), times=10, hours=24, seconds=86_400, grow=True),
+    Auto(0, "严重风险", level="severe", seconds=7 * 86_400, grow=True),
+)
 
 
 class Judge:

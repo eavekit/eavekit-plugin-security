@@ -1,24 +1,42 @@
 """安全中心：从网站访问日志里认出可疑的访问来源，打分、记录、告警，由管理员处置。
 
-认和打分在 rules.py，读日志在 reader.py，认搜索引擎在 engines.py，表在 store.py，封禁在 bans.py，别的做事的函数在 service.py。"""
+认和打分在 rules.py，读日志在 reader.py，认搜索引擎在 engines.py，表在 store.py，封禁在 bans.py，白名单在 trust.py，别的做事的函数在 service.py。"""
 
 import logging
-from collections import Counter
+import os
+from collections import Counter, deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from time import monotonic
 from typing import Literal
 
-from eavekit import Permission, Plugin, Refuse, Setting, Task
+from eavekit import Migration, Permission, Plugin, Refuse, Setting, Task
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi import Path as InPath
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import bans, engines, reader, rules, service, store
+from . import bans, engines, reader, rules, service, store, trust
 
 log = logging.getLogger("eavekit.security")
 TAG = InPath(pattern=r"^[0-9a-f]{32}$")
 SCORES = "安全中心风险分"  # 这一组设置能试算
 TIME = 20  # 一次最多读几秒，读不完下一轮接着读
+
+
+@dataclass
+class Reading:
+    """一份日志读到现在的情况，只在内存里。"""
+
+    label: str = ""  # 给人看的名字
+    recent: rules.Recent = field(default_factory=rules.Recent)
+    at: reader.Place | None = None
+    inside: bool = False  # 里面只有内网地址
+    wrong: str = ""
+
+    def reset(self) -> None:
+        self.recent, self.at = rules.Recent(), None
 
 
 BAN = InPath(pattern=r"^\w{1,32}$")
@@ -71,10 +89,13 @@ class RuleIn(LongIn):
     times: int = Field(0, ge=0, le=rules.SAME)
     hours: int = Field(24, ge=1, le=720)
     grow: bool = False
+    most: int | None = Field(None, ge=60, le=bans.LONGEST)  # 翻倍最多翻到多少秒，不写是 30 天，时长本来就更久的就是那个时长
     version: int = Field(0, ge=0, lt=2**31 - 1)  # 改哪一版，对不上说明别人先改过
 
     def auto(self) -> rules.Auto:
-        return rules.Auto(self.id, self.name, self.enabled, self.level, tuple(dict.fromkeys(self.kinds)), self.times, self.hours, self.seconds or 0, self.grow, self.version)
+        seconds = self.seconds or 0
+        most = max(rules.Auto.most, seconds) if self.most is None else self.most
+        return rules.Auto(self.id, self.name, self.enabled, self.level, tuple(dict.fromkeys(self.kinds)), self.times, self.hours, seconds, self.grow, most, self.version)
 
 
 class AddressIn(BaseModel):
@@ -83,13 +104,20 @@ class AddressIn(BaseModel):
     address: str = Field(min_length=2, max_length=60)
 
 
+class RecordIn(BaseModel):
+    """record 是照常记录，只是不封禁。"""
+    model_config = ConfigDict(extra="forbid")
+    record: bool
+
+
 class NoteIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     note: str = Field("", max_length=100)
+    record: bool = False
 
 
-class AllowIn(AddressIn):
-    note: str = Field("", max_length=100)
+class AllowIn(NoteIn, AddressIn):
+    sure: bool = False  # 地址很多的一段，要确认过才加
 
 
 class TrialIn(BaseModel):
@@ -101,7 +129,7 @@ class TrialIn(BaseModel):
 
 def _told(a: rules.Auto) -> dict:
     return {"id": a.id, "name": a.name, "enabled": a.enabled, "level": a.level, "kinds": list(a.kinds), "times": a.times, "hours": a.hours, "seconds": a.seconds or None,
-            "forever": not a.seconds, "grow": a.grow, "version": a.version, "by": a.by}
+            "forever": not a.seconds, "grow": a.grow, "most": a.most, "version": a.version, "by": a.by}
 
 
 def _points(kind: str, help: str = "") -> Setting:
@@ -113,9 +141,9 @@ class Security(Plugin):
     title = "安全中心"
     tags = ("安全", "网站")
     protocol = "0.1"
-    version = "0.1.0"
+    version = "0.2.0"
     project = "eavekit/eavekit-plugin-security"
-    depends = ("eavekit/eavekit-plugin-safety >=0.1.9,<0.2",)
+    depends = ("eavekit/eavekit-plugin-safety >=0.1.11,<0.2",)
     needs = ("vault", "safety")
     metadata = store.meta
     sealed = (("security_source", "address", service.USE), ("security_ban", "address", service.USE), ("security_allow", "address", service.USE))
@@ -123,9 +151,13 @@ class Security(Plugin):
         Permission("security:read", "查看安全中心，IP 地址打码显示", "安全中心"), Permission("security:address", "查看完整 IP 地址，按地址查找、封禁和加入白名单", "安全中心"),
         Permission("security:edit", "封禁、解除封禁和管理白名单", "安全中心"), Permission("security:rules", "管理自动封禁规则", "安全中心"))
     settings = (
-        Setting("security_log", "访问日志", "", "网站服务器上访问日志的路径，nginx combined 格式。留空则不读取", group="安全中心"),
+        Setting("security_log", "访问日志", "", "网站服务器上访问日志的路径，nginx combined 格式，多个用逗号分隔。留空则不读取", group="安全中心", many=True),
         Setting("security_days", "记录保留天数", 30, "可疑访问记录和来源地址到期后删除", unit="天", group="安全中心", least=1, most=365),
-        Setting("security_auto", "自动封禁", False, "按安全中心中的自动封禁规则封禁。是否执行由“可疑来源处理方式”决定", group="安全中心"),
+        Setting("security_auto", "自动封禁", False, "按安全中心中的自动封禁规则判定。是否执行由“自动封禁方式”决定", group="安全中心"),
+        Setting("security_auto_mode", "自动封禁方式", "default",
+                "watch 为仅记录，enforce 为执行封禁，与“可疑来源处理方式”无关。default 为仅记录，从 0.1.0 升级且已有规则的站点仍按“可疑来源处理方式”",
+                group="安全中心", choices=("default", "watch", "enforce")),
+        Setting("security_auto_alert", "自动封禁告警个数", 20, "一天内自动封禁的来源超过此个数时告警一次，0 则不告警", unit="个", group="安全中心", least=0, most=10_000),
         Setting("security_skip", "不检查的地址", "", "网站自己的后台和脚本地址，多个用逗号分隔，可用 * 代替任意文字，例如 /admin*。路径穿越和注入仍会检查", group="安全中心"),
         Setting("security_weekly", "每周简报", True, "每周一 9:00 发送给有查看权限的人", group="安全中心"),
         Setting("security_missing", "404 过多的次数", 20, "同一来源 10 分钟内达到此次数时记录", unit="次", group="安全中心", least=5, most=10_000),
@@ -137,6 +169,7 @@ class Security(Plugin):
         Setting("security_high", "高风险分数线", 100, "须大于中风险分数线", unit="分", group=SCORES, least=2, most=10_000),
         Setting("security_severe", "严重风险分数线", 200, "须大于高风险分数线", unit="分", group=SCORES, least=3, most=10_000),
     )
+    migrations = (Migration("auto_follow", service.remember_old),)
     tasks = (Task("读取可疑访问", "follow", 5), Task("清理可疑访问记录", "sweep", 720), Task("发送安全中心简报", "weekly", at="09:00"))
     slots = {"monitor.checks": "checks"}
 
@@ -144,9 +177,9 @@ class Security(Plugin):
         self.engines = engines.Engines()
 
     def setup(self, kit):
-        self.kit, self.wrong, self.inside = kit, "", False
+        self.kit, self.failed = kit, ""
         self.met: dict[tuple[int, str], int] = {}  # {(谁, 从哪个来源): 时间}，还没存进库的
-        self.recent, self.at = rules.Recent(), None
+        self.readings: dict[str, Reading] = {}  # {日志路径: 情况}
 
     # ---------------- 设置 ----------------
 
@@ -167,6 +200,16 @@ class Security(Plugin):
         high = max(get("high"), middle + 1)
         return rules.Rules({k: get(f"p_{k}") for k in rules.KINDS}, get("half"), middle, high, max(get("severe"), high + 1))
 
+    def logs(self) -> list[str]:
+        """要读的几份日志。写了两遍的、指向同一个文件的，只读一份，不然会计两次。"""
+        return list({os.path.realpath(p): p for p in reversed(self.kit.host.setting("security_log"))}.values())[::-1]
+
+    def mode(self, db) -> tuple[bool, bool]:
+        """自动封禁是不是真封，和是不是还照 0.1.0 的办，跟着安全防护的设置。"""
+        mode = self.kit.host.setting("security_auto_mode")
+        old = mode == "default" and service.follows(db)
+        return mode == "enforce" or old and self.tools().safety.enforce(), old
+
     def choices(self) -> list[dict]:
         """能试算的设置。"""
         host = self.kit.host
@@ -176,56 +219,83 @@ class Security(Plugin):
     # ---------------- 定时任务 ----------------
 
     def follow(self, db):
-        """一批批读，每批单独提交。出了错只记下来报告警，不往外抛：网站和后台照常。"""
-        try:
+        """一批批读，每批单独提交。出了错只记下来报告警，不往外抛：网站和后台照常，别的日志也照常。"""
+        host, logs = self.kit.host, self.logs()
+        names = reader.labels(logs)
+        self.readings = {p: self.readings.get(p) or Reading() for p in logs}
+        for p, one in self.readings.items():
+            one.label = names[p]
+        until, turn, wrong = monotonic() + TIME, deque(logs), dict.fromkeys(logs, "")
+        while turn:  # 几份轮流读，一份再大也不会让别的等着
+            path = turn.popleft()
+            more, wrong[path] = self._safe(db, lambda path=path: self._read(db, path), names[path] if len(logs) > 1 else "")
+            if wrong[path]:
+                self.readings[path].reset()
+            elif more and monotonic() < until:
+                turn.append(path)
+        for path, one in self.readings.items():
+            one.wrong = wrong[path] or ("日志中只有内网地址，无法识别访问来源。请让网站服务器记录访客的真实地址" if one.inside else "")
+
+        def rest():
             if met := self.met:
                 self.met = {}
                 service.meet(db, met)
                 db.commit()
-            path = self.kit.host.setting("security_log")
-            if path:
-                until = monotonic() + TIME
-                while self._read(db, Path(path)) and monotonic() < until:
-                    pass
+            if logs:
                 self._waiting(db)
             told = self.told()
             service.rescore(db, self.tools(), told)
             db.commit()
-            if path and self.kit.host.setting("security_auto"):
-                bans.run(db, self.tools(), told)
-                db.commit()
-            self.wrong = "日志中只有内网地址，无法识别访问来源。请让网站服务器记录访客的真实地址" if path and self.inside else ""
+            if logs and host.setting("security_auto"):
+                enforce, old = self.mode(db)
+                bans.run(db, self.tools(), told, enforce, host.now().date().isoformat(), old)
+
+        self.failed = self._safe(db, rest)[1]
+
+    def _safe(self, db, what: Callable[[], object], label: str = "") -> tuple[object, str]:
+        """做一步并提交。没做成就撤回，返回给人看的原因。"""
+        try:
+            got = what()
+            db.commit()
+            return got, ""
         except OSError as e:
-            self._failed(db, f"无法读取网站访问日志：{type(e).__name__}。请检查“访问日志”设置和文件权限")
+            why = f"无法读取网站访问日志{f' {label}' if label else ''}：{type(e).__name__}。请检查“访问日志”设置和文件权限"
         except Exception:  # noqa: BLE001
             log.exception("处理网站访问日志时出错")
-            self._failed(db, "处理网站访问日志时出错，请查看服务日志")
-
-    def _failed(self, db, why: str) -> None:
+            why = f"处理网站访问日志{f' {label} ' if label else ''}时出错，请查看服务日志"
         db.rollback()
-        self.recent, self.at, self.wrong = rules.Recent(), None, why
         log.warning("%s", why)
+        return None, why
 
-    def _read(self, db, path: Path) -> bool:
-        host, tools = self.kit.host, self.tools()
-        at = service.place(db, str(path))
+    def wrongs(self) -> dict[str, str]:
+        """哪里有问题，{告警的编号: 说明}。只有一份日志时编号和 0.1.0 一样。"""
+        some = [(one.label, one.wrong) for one in self.readings.values() if one.wrong]
+        if len(self.readings) > 1:
+            out = {f"security log {label}": why if label in why else f"{label}：{why}" for label, why in some}
+        else:
+            out = dict.fromkeys(["security log"][:len(some)], some[0][1] if some else "")
+        return ({"security log": self.failed} if self.failed else {}) | out
+
+    def _read(self, db, path: str) -> bool:
+        host, tools, mine = self.kit.host, self.tools(), self.readings[path]
+        at = service.place(db, path)
         host.release(db)  # 读文件和反查域名都不占着数据库连接
-        if at != self.at:  # 刚启动，或者别的进程读过一段：内存里数到一半的接不上，重新数
-            self.recent = rules.Recent()
-        step = reader.read(path, at)
+        if at != mine.at:  # 刚启动，或者别的进程读过一段：内存里数到一半的接不上，重新数
+            mine.recent = rules.Recent()
+        step = reader.read(Path(path), at)
         limits = rules.Limits(host.setting("security_fast"), host.setting("security_missing"), rules.skips(host.setting("security_skip")))
-        found = rules.scan(step.lines, self.recent, limits, host.now().tzinfo, service.ms() - host.setting("security_days") * service.DAY)
+        found = rules.scan(step.lines, mine.recent, limits, host.now().tzinfo, service.ms() - host.setting("security_days") * service.DAY)
         if found.lines >= 100 or found.inside < found.lines:
-            self.inside = found.lines == found.inside
+            mine.inside = found.lines == found.inside
         real, waiting = self._engines(found)
-        if not service.move(db, str(path), at, step.to):
+        if not service.move(db, path, at, step.to):
             db.rollback()
-            self.recent, self.at = rules.Recent(), None
+            mine.reset()
             return False
         if found.totals or real:
-            service.save(db, tools, found, waiting, real)
+            service.save(db, tools, found, waiting, real, mine.label)
         db.commit()
-        self.at = step.to
+        mine.at = step.to
         return step.more
 
     def _engines(self, found: rules.Found) -> tuple[dict[str, int], set[str]]:
@@ -268,12 +338,22 @@ class Security(Plugin):
         today = host.now().date()
         if today.weekday() or not host.setting("security_weekly") or not host.setting("security_log") or "people" not in host.capabilities:
             return
-        host.notify(db, host.who_can(db, "security:read"), "security.weekly", "安全中心每周简报", service.weekly(db, self.told(), today))
+        midnight = host.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        stamp = lambda days: int((midnight - timedelta(days=days)).timestamp() * 1000)
+        text = service.weekly(db, self.told(), today, service.told_bans(db, self.tools(), stamp(7), stamp(0)))
+        host.notify(db, host.who_can(db, "security:read"), "security.weekly", "安全中心每周简报", text)
         db.commit()
 
     def checks(self, db):
         """同一等级的合成一条，不会一个来源发一次。"""
-        out = {"security log": self.wrong} if self.wrong else {}
+        out = self.wrongs()
+        if most := self.kit.host.setting("security_auto_alert"):
+            day = self.kit.host.now().date()
+            number, when = service.banned_on(db, day.isoformat()), f"{day.month} 月 {day.day} 日"
+            if number["ban"] > most:
+                out["security auto"] = f"{when}自动封禁的访问来源超过 {most} 个，请在安全中心核对是否有误判"
+            if number["watch"] > most:
+                out["security auto watch"] = f"{when}达到自动封禁规则的访问来源超过 {most} 个，均仅记录、未执行，请在安全中心核对规则"
         for level, number in service.urgent(db, self.tools(), self.told()).items():
             out[f"security {level}"] = f"{number} 个访问来源达到{'严重' if level == 'severe' else '高'}风险，请在安全中心处理"
         return out
@@ -308,8 +388,10 @@ class Security(Plugin):
         @api.get("")
         def look(me=read(), db=host.db()):
             """今天和近 30 天的可疑访问，风险最高的几个来源"""
-            got = service.overview(db, self.tools(me), self.told(), host.now().date())
-            return {"on": bool(host.setting("security_log")), "wrong": self.wrong, "enforce": self.tools().safety.enforce(), "auto": host.setting("security_auto"),
+            day = host.now().date()
+            got, (real, old) = service.overview(db, self.tools(me), self.told(), day), self.mode(db)
+            return {"on": bool(self.logs()), "logs": len(self.logs()), "wrong": "\n".join(self.wrongs().values()), "enforce": self.tools().safety.enforce(),
+                    "auto": host.setting("security_auto"), "auto_enforce": real, "auto_follow": old, "auto_today": service.banned_on(db, day.isoformat()),
                     "keep": host.setting("security_days")} | got | {"top": self.names(db, got["top"])}
 
         @api.get("/sources")
@@ -354,7 +436,7 @@ class Security(Plugin):
         def permit_source(request: Request, body: NoteIn, tag: str = TAG, me=edit(), db=host.db()):
             """把一个来源加入白名单，还没到期的封禁一并解除"""
             sure(db, request, me, "加入白名单")
-            service.permit_source(db, self.tools(me), tag, body.note, me)
+            trust.permit_source(db, self.tools(me), tag, body.note, me, body.record)
             db.commit()
             return {"ok": True}
 
@@ -414,7 +496,16 @@ class Security(Plugin):
         @api.get("/auto")
         def autos(me=read(), db=host.db()):
             """自动封禁规则"""
-            return {"on": host.setting("security_auto"), "enforce": self.tools().safety.enforce(), "items": self.names(db, [_told(a) for a in bans.autos(db)])}
+            real, old = self.mode(db)
+            return {"on": host.setting("security_auto"), "enforce": real, "follow": old, "items": self.names(db, [_told(a) for a in bans.autos(db)]),
+                    "suggested": [_told(a) for a in bans.suggested(db)]}
+
+        @api.post("/auto/suggested")
+        def suggest(me=rule_by(), db=host.db()):
+            """添加推荐规则，添加后不启用"""
+            done = bans.suggest(db, self.tools(), me)
+            db.commit()
+            return {"added": done}
 
         @api.post("/auto")
         def save_auto(body: RuleIn, me=rule_by(), db=host.db()):
@@ -433,20 +524,27 @@ class Security(Plugin):
         @api.get("/allow")
         def allowed(me=read(), db=host.db()):
             """白名单"""
-            return {"items": self.names(db, service.allowed(db, self.tools(me)))}
+            return {"items": self.names(db, trust.allowed(db, self.tools(me)))}
 
         @api.post("/allow")
         def permit(request: Request, body: AllowIn, me=edit_by(), db=host.db()):
-            """加入白名单，还没到期的封禁一并解除"""
+            """把一个地址或一段地址加入白名单，还没到期的封禁一并解除"""
             sure(db, request, me, "加入白名单")
-            tag = service.permit(db, self.tools(me), body.address, body.note, me)
+            tag = trust.permit(db, self.tools(me), body.address, body.note, me, body.record, body.sure)
             db.commit()
             return {"tag": tag}
+
+        @api.post("/allow/{tag}")
+        def record(body: RecordIn, tag: str = TAG, me=edit(), db=host.db()):
+            """改要不要照常记录"""
+            trust.change(db, self.tools(), tag, body.record, me)
+            db.commit()
+            return {"ok": True}
 
         @api.post("/allow/{tag}/remove")
         def forbid(tag: str = TAG, me=edit(), db=host.db()):
             """移出白名单"""
-            service.forbid(db, self.tools(me), tag, me)
+            trust.forbid(db, self.tools(me), tag, me)
             db.commit()
             return {"ok": True}
 

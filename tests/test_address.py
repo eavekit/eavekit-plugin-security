@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 import pytest
-from conftest import line
+from conftest import line, many
 
 from eavekit_security import service
 
@@ -74,7 +74,7 @@ def test_logs_alerts_and_weekly_have_no_address(lab):
     lab.site.stored |= {"safety_ban": "enforce", "security_auto": True}
     say = f"见 {A} 和 {SIX}"
     assert lab.me.post("/security/auto", json={"name": f"像 {A} 的", "times": 1, "forever": True}).status_code == 200
-    lab.feed(*[line("/.env", ip="198.51.100.8")] * 8)
+    lab.feed(*many("/.env", 8, ip="198.51.100.8"))
     assert lab.me.post("/security/bans", json={"address": A, "forever": True, "reason": say}).status_code == 200
     ban = next(b for b in lab.me.get("/security/bans").json()["items"] if b["address"] == A)
     assert ban["reason"] == "见 203.0.*.* 和 2001:0db8:****"

@@ -28,6 +28,16 @@ class Step:
     more: bool
 
 
+def labels(paths: list[str]) -> dict[str, str]:
+    """给每份日志起个分得清的短名字：文件名，重名的带上文件夹。"""
+    parts, size = {p: Path(p).parts for p in paths}, dict.fromkeys(paths, 1)
+    told = lambda p: "/".join(parts[p][-size[p]:]).replace("//", "/")[-60:]
+    for _ in range(max(map(len, parts.values()), default=0)):
+        for p in [p for p in paths if sum(told(p) == told(q) for q in paths) > 1]:
+            size[p] += 1
+    return {p: told(p) for p in paths}
+
+
 def name(path: Path) -> str:
     """认出是不是同一个文件，改名以后编号不变。"""
     s = path.stat()

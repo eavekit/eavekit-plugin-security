@@ -25,13 +25,18 @@ def line(path="/", ip="203.0.113.7", at=0.0, status=404, agent="Mozilla/5.0 (X11
     return f'{ip} - - [{at if isinstance(at, str) else stamp(at)}] "{ask if ask is not None else f"{method} {path} HTTP/1.1"}" {status} 123 "-" "{agent}"\n'
 
 
+def many(path, number, **more):
+    """地址各不相同的一批：同一个地址一分钟内只计一次。"""
+    return [line(f"{path}?n={n}", **more) for n in range(number)]
+
+
 @pytest.fixture(params=["替身", "真的"])
 def guard(request):
     """安全防护：替身总会测，装了真的再测一遍。"""
     if request.param == "替身":
         return Fake()
-    if Safety is None or not hasattr(Safety, "version") or tuple(map(int, Safety.version.split("."))) < (0, 1, 9):
-        pytest.skip("没有装安全防护 0.1.9")
+    if Safety is None or not hasattr(Safety, "version") or tuple(map(int, Safety.version.split("."))) < (0, 1, 11):
+        pytest.skip("没有装安全防护 0.1.11")
     return Safety(base64.b64encode(b"k" * 32).decode())
 
 

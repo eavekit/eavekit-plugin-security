@@ -16,7 +16,7 @@ from sqlalchemy import bindparam, delete, func, insert, select, update
 
 from . import rules
 from .reader import Place
-from .store import allow, block, day, hit, mark, source, staff
+from .store import allow, auto, block, day, hit, mark, source, staff, state
 
 log = logging.getLogger("eavekit.security")
 HOUR, DAY = 3_600_000, 86_400_000
@@ -108,6 +108,15 @@ def move(db, path: str, old: Place | None, new: Place) -> bool:
     return db.execute(update(mark).where(mark.c.path == path, mark.c.file == old.file, mark.c.place == old.place).values(**values)).rowcount == 1
 
 
+def muted(db, tools: Tools, tags: Collection[str]) -> set[str]:
+    """白名单里不记录的。一个来源有几条管着时，听范围最小的那条：单独加过的比它所在的段优先。"""
+    told = tools.safety.trusts(db, tags)
+    rows = {r.tag: r for some in batched(sorted({x for v in told.values() for x in v}), 500)
+            for r in db.execute(select(allow.c.tag, allow.c.size, allow.c.record).where(allow.c.tag.in_(some)))}
+    near = {t: min((rows[x] for x in some if x in rows), key=lambda r: r.size, default=None) for t, some in told.items()}
+    return {t for t, r in near.items() if r is None or not r.record}
+
+
 def _plus(db, counts: Mapping[tuple[str, str], int]) -> None:
     for (when, kind), number in sorted(counts.items()):
         if number:
@@ -118,22 +127,23 @@ def _today(db, when: str, kind: str) -> int:
     return db.scalar(select(day.c.number).where(day.c.day == when, day.c.kind == kind)) or 0
 
 
-def save(db, tools: Tools, found: rules.Found, waiting: Collection[str] = (), engines: Mapping[str, int] | None = None) -> None:
-    """把一批认出来的存进去。白名单里的不记。waiting 是自称搜索引擎、还没查清的来源；engines 是 {日期: 查实的次数}，只计数。"""
+def save(db, tools: Tools, found: rules.Found, waiting: Collection[str] = (), engines: Mapping[str, int] | None = None, log: str = "") -> None:
+    """把一批认出来的存进去。白名单里的不记，选了照常记录的除外。log 是哪份日志。waiting 是自称搜索引擎、还没查清的来源；engines 是 {日期: 查实的次数}，只计数。"""
     counts: Counter = Counter({(when, "engine"): n for when, n in (engines or {}).items()})
     tags = {s: tools.tag(s) for s in {k[0] for k in found.totals}}
-    trusted = tools.safety.trusted(db, tags.values())
-    mine = {s: t for s, t in tags.items() if t not in trusted}
+    quiet = muted(db, tools, tags.values())
+    mine = {s: t for s, t in tags.items() if t not in quiet}
     have: dict[str, Any] = {}
     for some in batched(sorted(mine.values()), 500):
         have |= {r.tag: r for r in db.execute(select(source).where(source.c.tag.in_(some)))}
         same = Counter({(r.tag, r.day, r.kinds): r.n for r in db.execute(
             select(hit.c.tag, hit.c.day, hit.c.kinds, func.count().label("n")).where(hit.c.tag.in_(some)).group_by(hit.c.tag, hit.c.day, hit.c.kinds))})
-        _save(db, tools, found, {s: t for s, t in mine.items() if t in some}, have, same, waiting, counts)
+        _save(db, tools, found, {s: t for s, t in mine.items() if t in some}, have, same, waiting, counts, log)
     _plus(db, counts)
 
 
-def _save(db, tools: Tools, found: rules.Found, mine: Mapping[str, str], have: Mapping[str, Any], same: Counter, waiting: Collection[str], counts: Counter) -> None:
+def _save(db, tools: Tools, found: rules.Found, mine: Mapping[str, str], have: Mapping[str, Any], same: Counter, waiting: Collection[str], counts: Counter,
+          log: str) -> None:
     rows, seen = [], dict[str, dict]()
     totals = sorted((k, n) for k, n in found.totals.items() if k[0] in mine)
     room: dict[tuple[str, str], int] = {}
@@ -175,7 +185,8 @@ def _save(db, tools: Tools, found: rules.Found, mine: Mapping[str, str], have: M
         room[h.day, "kept"] -= 1
         counts[h.day, "kept"] += 1
         same[key] += 1
-        rows.append({"tag": tag, "at": h.at, "day": h.day, "kinds": h.kinds, "number": h.number, "method": h.method, "path": h.path, "status": h.status, "agent": h.agent})
+        rows.append({"tag": tag, "at": h.at, "day": h.day, "kinds": h.kinds, "number": h.number, "method": h.method, "path": h.path, "status": h.status,
+                     "agent": h.agent, "log": log})
     for who, it in sorted(seen.items(), key=lambda x: mine[x[0]]):
         tag, old = mine[who], have.get(mine[who])
         if old:
@@ -207,12 +218,12 @@ def rescore(db, tools: Tools, told: rules.Rules) -> None:
     """把每个来源的风险分重新算一遍。分数随时间降，规则也可能改过，所以每次都全算。"""
     now, new = ms(), dict[str, int]()
     old = {r.tag: r.score for r in db.execute(select(source.c.tag, source.c.score))}
-    trusted = tools.safety.trusted(db, old) if old else set()
+    quiet = muted(db, tools, old) if old else set()
     for tag, some in by_source(db, reach(told, now)):
         meter = rules.Meter(told)
         for r in some:
             meter.add(r.at, r.kinds)
-        new[tag] = 0 if tag in trusted else meter.score(now)
+        new[tag] = 0 if tag in quiet else meter.score(now)
     changed = [{"t": tag, "s": new.get(tag, 0)} for tag, score in sorted(old.items()) if new.get(tag, 0) != score]
     if changed:
         db.connection().execute(update(source).where(source.c.tag == bindparam("t")).values(score=bindparam("s")), changed)
@@ -242,17 +253,26 @@ def overview(db, tools: Tools, told: rules.Rules, today: date, days: int = 30) -
     }
 
 
-def _state(row: Any, told: rules.Rules, tools: Tools, bans: Mapping[str, dict], trusted: Collection[str], ranges: Mapping[str, str]) -> dict:
+def bans_of(db, tools: Tools, tags: Collection[str]) -> dict[str, dict]:
+    """这些来源还没解除、没到期的封禁。真封着的优先，只记录的也给，看 enforced。"""
+    now, out = ms(), {}
+    for tag, rows in tools.safety.past(db, tags).items() if tags else ():
+        if live := [b for b in rows if not b["lifted"] and b["until"] > now]:
+            out[tag] = max(live, key=lambda b: (b["enforced"], b["created"]))
+    return out
+
+
+def _state(row: Any, told: rules.Rules, tools: Tools, bans: Mapping[str, dict], trusted: Collection[str], quiet: Collection[str], ranges: Mapping[str, str]) -> dict:
     ban = bans.get(row.tag)
     return {"tag": row.tag, "address": tools.shown(row.address), "score": row.score, "level": told.level(row.score), "first": row.first, "last": row.last, "hits": row.hits,
-            "handled": row.handled >= row.last, "by": row.handler if row.handled >= row.last else 0, "waiting": row.engine == "wait", "trusted": row.tag in trusted,
-            "ban": {k: ban[k] for k in ("id", "until", "forever", "enforced", "reason")} | {
-                "range": ranges.get(ban["id"], ""), "reason": tools.text(ban["reason"])} if ban and ban["active"] else None}
+            "handled": row.handled >= row.last, "by": row.handler if row.handled >= row.last else 0, "waiting": row.engine == "wait",
+            "trusted": row.tag in trusted, "recorded": row.tag in trusted and row.tag not in quiet,
+            "ban": {k: ban[k] for k in ("id", "until", "forever", "enforced")} | {"range": ranges.get(ban["id"], ""), "reason": tools.text(ban["reason"])} if ban else None}
 
 
 def _ranges(db, tools: Tools, bans: Mapping[str, dict]) -> dict[str, str]:
     """被一整段封着的来源，写出是哪一段。"""
-    ids = {b["id"] for tag, b in bans.items() if b["active"] and b["tag"] != tag}
+    ids = {b["id"] for tag, b in bans.items() if b["tag"] != tag}
     return {r.id: tools.shown(r.address) for r in db.execute(select(block.c.id, block.c.address).where(block.c.id.in_(ids)))} if ids else {}
 
 
@@ -265,9 +285,9 @@ def sources(db, tools: Tools, told: rules.Rules, level: str = "", skip: int = 0,
         query = query.where(source.c.score >= low, *([source.c.score < high] if high is not None else []))
     rows = db.execute(query.limit(top + 1).offset(skip or None)).all()
     tags = [r.tag for r in rows]
-    bans, trusted = (tools.safety.find(db, tags), tools.safety.trusted(db, tags)) if tags else ({}, set())
+    bans, trusted, quiet = bans_of(db, tools, tags), tools.safety.trusted(db, tags), muted(db, tools, tags)
     ranges = _ranges(db, tools, bans)
-    return {"items": [_state(r, told, tools, bans, trusted, ranges) for r in rows[:top]], "more": len(rows) > top}
+    return {"items": [_state(r, told, tools, bans, trusted, quiet, ranges) for r in rows[:top]], "more": len(rows) > top}
 
 
 def one(db, tag: str) -> Any:
@@ -284,10 +304,11 @@ def detail(db, tools: Tools, told: rules.Rules, tag: str) -> dict:
             meter.add(r.at, r.kinds)
             number[told.top(r.kinds)] += 1
     trusted = tools.safety.trusted(db, [tag])
-    score = 0 if trusted else meter.score(now)
+    quiet = muted(db, tools, [tag])
+    score = 0 if quiet else meter.score(now)
     parts = [{"kind": k, "score": round(v), "number": number[k]} for k, v in sorted(meter.parts.items(), key=lambda x: -x[1])]
-    bans = tools.safety.find(db, [tag])
-    return _state(row, told, tools, bans, trusted, _ranges(db, tools, bans)) | {"score": score, "level": told.level(score), "parts": parts} | visits(db, tools, tag)
+    bans = bans_of(db, tools, [tag])
+    return _state(row, told, tools, bans, trusted, quiet, _ranges(db, tools, bans)) | {"score": score, "level": told.level(score), "parts": parts} | visits(db, tools, tag)
 
 
 def visits(db, tools: Tools, tag: str, before: int | None = None, top: int = 50) -> dict:
@@ -298,7 +319,7 @@ def visits(db, tools: Tools, tag: str, before: int | None = None, top: int = 50)
         query = query.where((hit.c.at < at) | ((hit.c.at == at) & (hit.c.id < before)))
     rows = db.execute(query.limit(top + 1)).all()
     own = "" if tools.full or not rows else tools.address(one(db, tag).address)
-    items = [{"id": r.id, "at": r.at, "kinds": r.kinds.split(","), "number": r.number, "method": r.method, "status": r.status,
+    items = [{"id": r.id, "at": r.at, "kinds": r.kinds.split(","), "number": r.number, "method": r.method, "status": r.status, "log": r.log,
               "path": tools.text(r.path, own), "agent": tools.text(r.agent, own, versions=True)}
              for r in rows[:top]]
     return {"items": items, "more": len(rows) > top}
@@ -317,35 +338,6 @@ def address(text: str) -> str:
 def handled(db, tag: str, user: Any) -> None:
     row = one(db, tag)
     db.execute(update(source).where(source.c.tag == tag).values(handled=max(ms(), row.last), handler=user.id))
-
-
-def allowed(db, tools: Tools) -> list[dict]:
-    rows = db.execute(select(allow).order_by(allow.c.created.desc(), allow.c.tag))
-    return [{"tag": r.tag, "address": tools.shown(r.address), "note": tools.text(r.note), "created": r.created, "by": r.by} for r in rows]
-
-
-def permit_source(db, tools: Tools, tag: str, note: str, user: Any) -> str:
-    if not (ip := tools.address(one(db, tag).address)):
-        raise Refuse("地址无法解密，不能加入白名单。请检查主密钥是否已更换", 409)
-    return permit(db, tools, ip, note, user)
-
-
-def permit(db, tools: Tools, ip: str, note: str, user: Any) -> str:
-    """加入白名单。还没到期的封禁由安全防护一并解除。"""
-    ip = address(ip)
-    tag = tools.tag(ip)
-    sql.lock(db, LOCK)  # 别人正在封它时等一等，免得加进来以后又冒出一条封禁
-    if not sql.add(db, allow, {"tag": tag, "address": tools.vault.seal(USE, ip), "note": clean(note, 100), "created": ms(), "by": user.id}):
-        raise Refuse("此地址已在白名单中", 409)
-    tools.safety.trust(db, tag, user)
-    db.execute(update(source).where(source.c.tag == tag).values(score=0))
-    return tag
-
-
-def forbid(db, tools: Tools, tag: str, user: Any) -> None:
-    if not db.execute(delete(allow).where(allow.c.tag == tag)).rowcount:
-        raise Refuse("此地址不在白名单中，可能已被移除", 404)
-    tools.safety.distrust(db, tag, user)
 
 
 # ---------------- 用安全中心的人 ----------------
@@ -378,8 +370,41 @@ def urgent(db, tools: Tools, told: rules.Rules) -> dict[str, int]:
     return dict(Counter(level for tag, level in rows.items() if tag not in done))
 
 
-def weekly(db, told: rules.Rules, today: date) -> str:
-    """前七个整天的简报，和再前面七天比。"""
+def remember_old(db) -> None:
+    """从 0.1.0 升上来、已有自动封禁规则的站点，没选过方式以前照旧跟着安全防护的设置，不悄悄改变。"""
+    if db.execute(select(auto.c.id).limit(1)).first():
+        sql.add(db, state, {"key": "auto_follow", "value": "1"})
+
+
+def follows(db) -> bool:
+    return db.scalar(select(state.c.value).where(state.c.key == "auto_follow")) == "1"
+
+
+def count_bans(db, when: str, number: int, enforce: bool) -> None:
+    """今天自动封禁了几个，超过设定的个数要提醒。"""
+    _plus(db, {(when, "ban" if enforce else "watch"): number})
+
+
+def banned_on(db, when: str) -> dict[str, int]:
+    return {k: _today(db, when, k) for k in ("ban", "watch")}
+
+
+def told_bans(db, tools: Tools, since: int, until: int) -> str:
+    """这段时间自动封禁了几个，各按哪条规则。没有就是空的。"""
+    rows = {r.id: r.rule for r in db.execute(select(block.c.id, block.c.rule).where(block.c.rule != "", block.c.created >= since, block.c.created < until))}
+    real: dict[bool, Counter] = {True: Counter(), False: Counter()}
+    for bid, b in tools.safety.get(db, rows).items():
+        real[b["enforced"]][rows[bid]] += 1
+
+    def told(some: Counter) -> str:
+        top = some.most_common(5)
+        return "、".join(f"“{name}”{n} 个" for name, n in top) + (f"，其他规则 {some.total() - sum(n for _, n in top)} 个" if len(some) > 5 else "")
+
+    return "\n".join(f"{what} {some.total()} 个访问来源：{told(some)}。" for what, some in (("自动封禁", real[True]), ("自动封禁仅记录、未执行", real[False])) if some)
+
+
+def weekly(db, told: rules.Rules, today: date, bans: str = "") -> str:
+    """前七个整天的简报，和再前面七天比。bans 是这几天自动封禁的情况。"""
     def week(end: date) -> Counter:
         first, out = (end - timedelta(days=7)).isoformat(), Counter()
         for r in db.execute(select(day.c.kind, day.c.number).where(day.c.day >= first, day.c.day < end.isoformat())):
@@ -388,14 +413,14 @@ def weekly(db, told: rules.Rules, today: date) -> str:
 
     now, was = week(today), week(today - timedelta(days=7))
     if not now["hit"]:
-        return "过去 7 天没有可疑访问。"
+        return "\n".join(x for x in ("过去 7 天没有可疑访问。", bans) if x)
     gap = now["hit"] - was["hit"]
     top = sorted((k for k in rules.KINDS if now[k]), key=lambda k: -now[k])[:3]
     high = db.scalar(select(func.count()).select_from(source).where(source.c.score >= told.high))
-    return "\n".join((
+    return "\n".join(x for x in (
         f"过去 7 天可疑访问 {now['hit']} 次，" + (f"较前 7 天{'增加' if gap > 0 else '减少'} {abs(gap)} 次。" if gap else "与前 7 天持平。"),
         "最多的是" + "、".join(f"{NAMES[k]} {now[k]} 次" for k in top) + "。",
-        f"目前高风险及以上的访问来源 {high} 个。"))
+        f"目前高风险及以上的访问来源 {high} 个。", bans) if x)
 
 
 def waiting(db, tools: Tools, most: int = 20) -> list[tuple[str, str, str]]:

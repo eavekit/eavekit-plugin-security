@@ -76,3 +76,14 @@ test('按来源加白名单不用地址，看不到完整 IP 的人也能用', a
   await it.trust('ab')
   assert.deepEqual(sent, [['/security/sources/ab/allow', {}]])
 })
+test('换自动封禁的方式：先定方式再启用，停用时不动方式', async () => {
+  const saved = []; let on = false
+  const it = createSecurity({ api: { get: async () => ({ items: [], on, follow: false, enforce: false, suggested: [] }) }, saveSetting: async (key, value) => { saved.push([key, value]); if (key === 'security_auto') on = value } })
+  await it.loadAuto(); await it.setAuto('watch'); await it.setAuto('enforce'); await it.setAuto('')
+  assert.deepEqual(saved, [['security_auto_mode', 'watch'], ['security_auto', true], ['security_auto_mode', 'enforce'], ['security_auto', false]])
+})
+test('白名单：一段地址和照常记录', async () => {
+  const sent = [], it = createSecurity({ api: { get: async () => ({ items: [], more: false }), post: async (...x) => (sent.push(x), { tag: 'ab' }) } })
+  await it.permit('203.0.112.0/23', '', { record: true, sure: true }); await it.record('ab', false)
+  assert.deepEqual(sent, [['/security/allow', { address: '203.0.112.0/23', note: '', record: true, sure: true }], ['/security/allow/ab', { record: false }]])
+})

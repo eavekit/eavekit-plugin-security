@@ -1,9 +1,10 @@
 """永久和自定义封禁、封一段、自动封禁规则、试算。"""
 # ruff: noqa: E501
 import time
+from unittest.mock import ANY
 
 import pytest
-from conftest import line
+from conftest import line, many
 from eavekit import Refuse
 from sqlalchemy import select, update
 
@@ -35,7 +36,7 @@ def raw(lab):
 
 @pytest.fixture
 def real(lab):
-    lab.site.stored["safety_ban"] = "enforce"
+    lab.site.stored |= {"safety_ban": "enforce", "security_auto_mode": "enforce"}
     return lab
 
 
@@ -169,9 +170,9 @@ def rule(lab, **more):
 
 
 def test_off_by_default_even_with_rules(real):
-    assert real.me.get("/security/auto").json() == {"on": False, "enforce": True, "items": []}
+    assert real.me.get("/security/auto").json() == {"on": False, "enforce": True, "follow": False, "items": [], "suggested": ANY}
     rule(real, **SEVERE)
-    real.feed(*[line("/.env")] * 40)
+    real.feed(*many("/.env", 40))
     assert real.top()[0]["level"] == "severe" and items(real) == []
     real.site.stored["security_auto"] = True
     real.feed()
@@ -181,19 +182,19 @@ def test_off_by_default_even_with_rules(real):
 def test_a_rule_turned_off_does_nothing(real):
     real.site.stored["security_auto"] = True
     rule(real, **SEVERE, enabled=False)
-    real.feed(*[line("/.env")] * 40)
+    real.feed(*many("/.env", 40))
     assert items(real) == []
 
 
 def test_not_banned_again_for_the_old_records(real):
     real.site.stored["security_auto"] = True
     rule(real, **SEVERE)
-    real.feed(*[line("/.env")] * 40)
+    real.feed(*many("/.env", 40))
     real.me.post(f"/security/sources/{real.top()[0]['tag']}/lift")
     time.sleep(0.01)
     real.feed(line("/.env", at=0.05))
     assert items(real) == [] and real.top()[0]["level"] == "severe"
-    real.feed(*[line("/.git/", at=0.05)] * 9)
+    real.feed(*many("/.git/", 9, at=0.05))
     assert len(items(real)) == 1
 
 
@@ -201,9 +202,9 @@ def test_by_kind_and_times_and_the_longest_wins(real):
     real.site.stored["security_auto"] = True
     rule(real, name="穿越", kinds=["climb"], times=2, hours=1, seconds=3600)
     rule(real, name="久", kinds=["climb", "inject"], times=3, hours=1, forever=True)
-    real.feed(line("/../etc/passwd"), line("/.env"), *[line("/../etc/passwd", ip=B)] * 3, *[line("/../etc/passwd", ip="203.0.113.9", at=-90)] * 5)
+    real.feed(line("/../etc/passwd"), line("/.env"), *many("/../etc/passwd", 3, ip=B), *many("/../etc/passwd", 5, ip="203.0.113.9", at=-90))
     assert {i["address"]: i["rule"] for i in items(real)} == {B: "久"}
-    real.feed(line("/../etc/passwd"))
+    real.feed(line("/../etc/passwd?again"))
     assert {i["address"]: (i["rule"], i["forever"]) for i in items(real)} == {B: ("久", True), A: ("穿越", False)}
 
 
@@ -270,7 +271,7 @@ def test_judge_window():
 
 def test_trial_scores(lab):
     rule(lab, **SEVERE)
-    lab.feed(*[line("/.env")] * 7, *[line("/../etc/passwd", ip=B)] * 3)  # 210 分和 120 分
+    lab.feed(*many("/.env", 7), *many("/../etc/passwd", 3, ip=B))  # 210 分和 120 分
     before = raw(lab)
     ask = lambda **v: lab.me.post("/security/trial", json={"values": {f"security_{k}": x for k, x in v.items()}}).json()
     same = ask()
@@ -286,7 +287,7 @@ def test_trial_scores(lab):
 def test_trial_rules(lab):
     rule(lab, **SEVERE)
     (now,) = rows(lab)
-    lab.feed(*[line("/.env")] * 7, *[line("/../etc/passwd", ip=B)] * 3)
+    lab.feed(*many("/.env", 7), *many("/../etc/passwd", 3, ip=B))
     before = raw(lab)
     ask = lambda *some: lab.me.post("/security/trial", json={"values": {}, "rules": some}).json()
     new = {"name": "穿越", "kinds": ["climb"], "times": 2, "hours": 1, "forever": True}

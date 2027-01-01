@@ -12,7 +12,7 @@ const path = tag => `/security/sources/${encodeURIComponent(tag)}`
 /** 用 Vue 的站点把 reactive 传进来，s 变了页面就跟着变。host.api 见协议第 10 节 */
 export const createSecurity = ({ api, saveSetting }, { reactive = x => x } = {}) => {
   // box 是概况，list 是来源，one 是点开的那一个，rules 是现在的分数，draft 是正在改的，tried 是试算结果
-  const s = reactive({ box: null, bans: [], moreBans: false, forever: false, asked: '', enforce: false, autos: null, on: false, level: '', list: [], more: false, one: null, allow: null, rules: null, draft: {}, days: 7, tried: null })
+  const s = reactive({ box: null, bans: [], moreBans: false, forever: false, asked: '', enforce: false, autos: null, on: false, follow: false, real: false, suggested: [], level: '', list: [], more: false, one: null, allow: null, rules: null, draft: {}, days: 7, tried: null })
   let turn = 0 // 只认最后一次点开的，慢回来的不盖掉后面的
   const load = async () => { s.box = await api.get('/security') }
   const loadList = async () => {
@@ -37,7 +37,7 @@ export const createSecurity = ({ api, saveSetting }, { reactive = x => x } = {})
     const have = new Set(skip ? s.bans.map(x => x.id) : [])
     Object.assign(s, { bans: [...skip ? s.bans : [], ...got.items.filter(x => !have.has(x.id))], moreBans: got.more, enforce: got.enforce })
   }
-  const loadAuto = async () => { const got = await api.get('/security/auto'); Object.assign(s, { autos: got.items, on: got.on, tried: null }) }
+  const loadAuto = async () => { const got = await api.get('/security/auto'); Object.assign(s, { autos: got.items, on: got.on, follow: got.follow, real: got.enforce, suggested: got.suggested || [], tried: null }) }
   const loadRules = async () => { const got = await api.get('/security/rules'); Object.assign(s, { rules: got.items, draft: Object.fromEntries(got.items.map(x => [x.key, x.value])), tried: null }) }
   const changed = () => Object.fromEntries((s.rules || []).map(x => [x.key, x.value]).filter(([key, old]) => s.draft[key] !== old).map(([key]) => [key, s.draft[key]]))
   return {
@@ -55,10 +55,19 @@ export const createSecurity = ({ api, saveSetting }, { reactive = x => x } = {})
     async change({ id, mark }, body) { await api.post(`/security/bans/${encodeURIComponent(id)}`, { ...body, mark }); await loadBans() },
     async liftMany(ids) { const got = await api.post('/security/bans/lift', { ids }); await loadBans(); return got.lifted },
     async saveAuto(rule) { await api.post('/security/auto', rule); await loadAuto() },
+    async addSuggested() { const { added } = await api.post('/security/auto/suggested'); await loadAuto(); return added },
+    /** watch 仅记录，enforce 执行，空的是停用。先定方式再启用，中途断了也不会按错的方式开始 */
+    async setAuto(mode) {
+      if (mode) await saveSetting('security_auto_mode', mode)
+      if (s.on !== !!mode) await saveSetting('security_auto', !!mode)
+      await loadAuto()
+    },
     async dropAuto(id) { await api.post(`/security/auto/${encodeURIComponent(id)}/remove`); await loadAuto() },
     /** 换上正在改的这条再算。它总按启用算，不然看不出效果 */
     async tryAuto(rule) { const some = s.autos.filter(x => x.id !== rule.id); s.tried = await api.post('/security/trial', { values: {}, days: s.days, rules: [...some.map(({ by: _, ...x }) => x), { ...rule, enabled: true }] }) },
-    async permit(address, note = '') { const { tag } = await api.post('/security/allow', { address, note }); await Promise.all([loadAllow(), again(tag)]) },
+    async permit(address, note = '', more = {}) { const { tag } = await api.post('/security/allow', { address, note, ...more }); await Promise.all([loadAllow(), again(tag)]) },
+    /** 在白名单里的，要不要照常记录 */
+    async record(tag, record) { await api.post(`/security/allow/${encodeURIComponent(tag)}`, { record }); await Promise.all([loadAllow(), again(tag)]) },
     async forbid(tag) { await api.post(`/security/allow/${encodeURIComponent(tag)}/remove`); await Promise.all([loadAllow(), again(tag)]) },
     async trial() { s.tried = await api.post('/security/trial', { values: changed(), days: s.days }) },
     /** 一项项存。中途没存成的，报错里带上哪几项还没存 */

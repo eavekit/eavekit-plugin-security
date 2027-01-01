@@ -41,7 +41,7 @@ def write(path: Path, size: int, bad: float) -> int:
 
 def extra(it, round_) -> None:
     """自动封禁、试算和封一大段。规则故意设成大多数来源都要看、都不够。"""
-    it.site.stored["security_auto"] = True
+    it.site.stored |= {"security_auto": True, "security_auto_mode": "enforce"}
     me = it.client("security:read security:edit security:address security:rules")
     for n in range(5):
         assert me.post("/security/auto", json={"name": f"规则 {n}", "times": 6 + n, "hours": 720, "forever": True}).status_code == 200
@@ -78,7 +78,7 @@ def main(size: int, bad: float) -> None:
             with it.site.session() as db:
                 if service.place(db, str(log)).place >= log.stat().st_size:
                     break
-        assert not plugin.wrong, plugin.wrong
+        assert not plugin.wrongs(), plugin.wrongs()
         print(f"读 {log.stat().st_size / 1e6:.0f} MB、{lines} 行，可疑 {bad}%：处理器 {cpu:.1f} 秒，用时 {wall:.1f} 秒，分 {ran} 轮，每秒 {lines / cpu:.0f} 行；内存 {start:.0f} MB → 最高 {peak():.0f} MB")
         print(f"没有新日志的一轮：处理器 {round_()[0] * 1000:.0f} 毫秒")
         now = service.ms()
@@ -87,11 +87,11 @@ def main(size: int, bad: float) -> None:
                 at = now - day * service.DAY - 1000
                 rows = [{"tag": f"{day:02}{n:030}", "address": "", "first": at, "last": at, "hits": 5, "score": 0, "day": "", "handled": 0, "engine": ""} for n in range(2000)]
                 db.execute(insert(store.source), rows)
-                db.execute(insert(store.hit), [{"tag": r["tag"], "at": at + i, "day": "", "kinds": "secret", "number": 1, "method": "GET", "path": "/.env", "status": 404, "agent": "x"} for r in rows for i in range(5)])
+                db.execute(insert(store.hit), [{"tag": r["tag"], "at": at + i, "day": "", "kinds": "secret", "number": 1, "method": "GET", "path": "/.env", "status": 404, "agent": "x", "log": "access.log"} for r in rows for i in range(5)])
             db.commit()
         before = peak()
         first = round_()[0]
-        assert not plugin.wrong, plugin.wrong
+        assert not plugin.wrongs(), plugin.wrongs()
         print(f"存满 30 万条记录、6 万个来源时：重算一遍的一轮，处理器 {first:.1f} 秒，平常一轮 {round_()[0]:.1f} 秒；内存 {before:.0f} MB → 最高 {peak():.0f} MB")
         extra(it, round_)
 

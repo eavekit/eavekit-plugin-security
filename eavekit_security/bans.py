@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from itertools import batched
 from typing import Any
 
@@ -26,8 +27,8 @@ MOST_ROUND = 1000  # 一轮最多自动封这么多个，剩下的下一轮接�
 # ---------------- 封谁 ----------------
 
 
-def target(text: str) -> tuple[str, list[str]]:
-    """填进来的地址或 CIDR，返回写法统一的和里面每个来源的地址。IPv6 按 /64 算一个来源。"""
+def target(text: str, inside: bool = False) -> tuple[str, list[str]]:
+    """填进来的地址或 CIDR，返回写法统一的和里面每个来源的地址。IPv6 按 /64 算一个来源。inside 是内网地址也行。"""
     try:
         net = ipaddress.ip_network(text.strip(), strict=False)
     except ValueError:
@@ -39,14 +40,14 @@ def target(text: str) -> tuple[str, list[str]]:
         net = net.supernet(new_prefix=one)
     if net.prefixlen < WIDEST[net.version]:
         raise Refuse("IP 段过大，IPv4 最大为 /16，IPv6 最大为 /48", 422)
-    if any(net.version == n.version and net.overlaps(n) for n in rules.INSIDE):
+    if not inside and any(net.version == n.version and net.overlaps(n) for n in rules.INSIDE):
         raise Refuse("不能封禁内网地址", 422)
     if net.prefixlen == one:
         return str(net.network_address) if net.version == 4 else str(net), [str(net.network_address)]
     return str(net), [str(a) for a in net] if net.version == 4 else [str(n.network_address) for n in net.subnets(new_prefix=64)]
 
 
-def _tag(tools: Tools, name: str, members: Sequence[str]) -> str:
+def tag_of(tools: Tools, name: str, members: Sequence[str]) -> str:
     return tools.tag(members[0]) if len(members) == 1 else tools.vault.tag("ip.range", name)
 
 
@@ -55,7 +56,7 @@ def add(db, tools: Tools, text: str, user: Any, mine: str, *, seconds: int | Non
     name, members = target(text)
     if len(members) > MANY and not sure:
         raise Refuse(f"{name} 包含 {len(members)} 个地址，请确认后再封禁", 409)
-    tag = _tag(tools, name, members)
+    tag = tag_of(tools, name, members)
     covers = [tools.tag(ip) for ip in members] if len(members) > 1 else []
     if mine == tag or mine in covers:
         raise Refuse("不能封禁当前正在使用的网络地址", 409)
@@ -89,8 +90,8 @@ def ban_source(db, tools: Tools, tag: str, *args: Any, **more: Any) -> dict:
 
 def lift_source(db, tools: Tools, tag: str, user: Any) -> None:
     """解除封着这个来源的，可能是一整段。"""
-    now = tools.safety.find(db, [tag]).get(tag)
-    if not now or not now["active"] or not tools.safety.lift(db, now["id"], user):
+    now = service.bans_of(db, tools, [tag]).get(tag)
+    if not now or not tools.safety.lift(db, now["id"], user):
         raise Refuse("封禁已解除或已到期", 404)
 
 
@@ -125,9 +126,9 @@ def listing(db, tools: Tools, skip: int = 0, forever: bool = False, top: int = 5
 def search(db, tools: Tools, text: str) -> dict:
     """封着这个地址的那一条，可能是一整段。"""
     name, members = target(text)
-    tag = _tag(tools, name, members)
-    got = tools.safety.find(db, [tag]).get(tag)
-    return {"items": _items(db, tools, [got]) if got and got["active"] else [], "more": False, "enforce": tools.safety.enforce()}
+    tag = tag_of(tools, name, members)
+    got = service.bans_of(db, tools, [tag]).get(tag)
+    return {"items": _items(db, tools, [got]) if got else [], "more": False, "enforce": tools.safety.enforce()}
 
 
 def _items(db, tools: Tools, rows: list[dict]) -> list[dict]:
@@ -148,7 +149,7 @@ def _items(db, tools: Tools, rows: list[dict]) -> list[dict]:
 def autos(db, only: bool = False) -> list[rules.Auto]:
     """only 是只要启用的。"""
     rows = db.execute(select(auto).where(*([auto.c.enabled] if only else [])).order_by(auto.c.id))
-    return [rules.Auto(r.id, r.name, r.enabled, r.level, tuple(k for k in r.kinds.split(",") if k), r.times, r.hours, r.seconds, r.grow, r.version, r.by) for r in rows]
+    return [rules.Auto(r.id, r.name, r.enabled, r.level, tuple(k for k in r.kinds.split(",") if k), r.times, r.hours, r.seconds, r.grow, r.most, r.version, r.by) for r in rows]
 
 
 def check_auto(a: rules.Auto) -> rules.Auto:
@@ -158,6 +159,8 @@ def check_auto(a: rules.Auto) -> rules.Auto:
         raise Refuse("请至少设置一个条件：风险等级或累计次数", 422)
     if a.kinds and not a.times:
         raise Refuse("选择了命中规则时，须填写累计次数", 422)
+    if a.grow and a.seconds and a.most < a.seconds:
+        raise Refuse("翻倍时长上限不能小于封禁时长", 422)
     if not a.name.strip():
         raise Refuse("请填写规则名称", 422)
     return a
@@ -167,7 +170,7 @@ def save_auto(db, a: rules.Auto, tools: Tools, user: Any) -> int:
     """id 是 0 就新加一条。"""
     check_auto(a)
     values = {"name": service.clean(a.name, 40), "enabled": a.enabled, "level": a.level, "kinds": ",".join(sorted(a.kinds)), "times": a.times, "hours": a.hours,
-              "seconds": a.seconds, "grow": a.grow}
+              "seconds": a.seconds, "grow": a.grow, "most": max(a.most, a.seconds)}
     by = {"version": a.version + 1, "by": user.id}
     if a.id:
         if not db.scalar(select(auto.c.id).where(auto.c.id == a.id)):
@@ -196,14 +199,45 @@ def longest(some: Iterable[rules.Auto]) -> rules.Auto | None:
     return max(some, key=lambda a: a.seconds or float("inf"), default=None)
 
 
-def run(db, tools: Tools, told: rules.Rules) -> int:
-    """够了哪条规则就交给安全防护去封，真封还是只记录由它的开关定。
+def suggested(db) -> list[rules.Auto]:
+    """还没添加过的推荐规则，按名称认。"""
+    have = set(db.scalars(select(auto.c.name)))
+    return [a for a in rules.SUGGESTED if a.name not in have]
+
+
+def suggest(db, tools: Tools, user: Any) -> int:
+    """把推荐规则都添加进来，不启用。返回添加了几条。"""
+    some = suggested(db)
+    for a in some:
+        save_auto(db, replace(a, id=0, version=0, enabled=False), tools, user)
+    return len(some)
+
+
+@dataclass(frozen=True)
+class _Before:
+    """一个来源以前被封的情况。"""
+
+    busy: bool  # 正封着，不用再判定
+    after: int  # 这以后的记录才算
+    times: int  # 被封过几次
+
+    @classmethod
+    def of(cls, tag: str, rows: list[dict], enforce: bool, old: bool, now: int) -> "_Before":
+        """真封的时候，以前只记录的一概不算；解除过的算到解除那时为止，不会马上又封回去。old 见 run。"""
+        some = [b for b in rows if b["enforced"] or not enforce]
+        ends = [b["until"] if b["lifted"] else b["created"] for b in rows if b in some or b["lifted"] or old]
+        return cls(any(not b["lifted"] and b["until"] > now for b in some), max(ends, default=0), sum(b["tag"] == tag and not b["lifted"] for b in some))
+
+
+def run(db, tools: Tools, told: rules.Rules, enforce: bool, today: str = "", old: bool = False) -> int:
+    """够了哪条规则就交给安全防护去封。enforce 是真封，不然只留记录，不看安全防护自己的开关。today 是记到哪一天的总数里。
+    old 是还照 0.1.0 的办：改成真封以后，以前只记录的那些要有新的可疑访问才封。
 
     上一次封禁以后的记录才算：刚解除的不会马上又被封回去。"""
     if not (some := autos(db, only=True)):
         return 0
     sql.lock(db, service.LOCK)
-    now, done, ways = ms(), 0, []
+    now, met, ways = ms(), list[tuple[str, rules.Auto, int]](), []
     if levels := [told.line(a.level) for a in some if a.level]:
         ways.append(source.c.score >= min(levels))
     if counted := [a for a in some if not a.level]:
@@ -211,24 +245,25 @@ def run(db, tools: Tools, told: rules.Rules) -> int:
     since = min(service.reach(told, now), now - max((a.hours for a in some if a.times), default=0) * service.HOUR)
     rows = {r.tag: r for r in db.execute(select(source.c.tag, source.c.last, source.c.address).where(or_(*ways)).order_by(source.c.score.desc(), source.c.tag))}
     for part in batched(rows, 500):
-        was, trusted = tools.safety.find(db, part), tools.safety.trusted(db, part) | set(service.colleagues(db, part))
-        after = {t: was[t]["created"] if t in was else 0 for t in part if t not in trusted and not (t in was and (was[t]["active"] or was[t]["created"] >= rows[t].last))}
-        met = {}
-        for tag, hits in service.by_source(db, since, list(after)) if after else ():
+        past, skip = tools.safety.past(db, part), tools.safety.trusted(db, part) | set(service.colleagues(db, part))
+        before = {t: _Before.of(t, past.get(t, []), enforce, old, now) for t in part if t not in skip}
+        before = {t: b for t, b in before.items() if not b.busy and b.after < rows[t].last}
+        for tag, hits in service.by_source(db, since, list(before)) if before else ():
             judge = rules.Judge(told, some)
             for r in hits:
-                if r.at > after[tag]:
+                if r.at > before[tag].after:
                     judge.add(r.at, r.kinds)
             if a := longest(judge.met(now)):
-                met[tag] = a
-        for tag, a in met.items():
-            seconds = min(a.seconds * 2 ** min(was[tag]["times"] if a.grow and tag in was else 0, 30), LONGEST) if a.seconds else None
-            got = tools.safety.ban(db, tag, f"自动封禁：{a.name}", None, seconds, forever=seconds is None)
-            db.execute(insert(block).values(id=got["id"], tag=tag, address=rows[tag].address, size=1, rule=a.name, created=ms(), by=0))
-            done += 1
-            if done >= MOST_ROUND:
-                return done
-    return done
+                met.append((tag, a, before[tag].times))
+        if len(met) >= MOST_ROUND:
+            break
+    for tag, a, times in met[:MOST_ROUND]:
+        seconds = a.length(times) or None
+        got = tools.safety.ban(db, tag, f"自动封禁：{a.name}", None, seconds, forever=seconds is None, enforced=enforce)
+        db.execute(insert(block).values(id=got["id"], tag=tag, address=rows[tag].address, size=1, rule=a.name, created=ms(), by=0))
+    if met and today:
+        service.count_bans(db, today, len(met[:MOST_ROUND]), enforce)
+    return len(met[:MOST_ROUND])
 
 
 def sweep(db, tools: Tools) -> None:
