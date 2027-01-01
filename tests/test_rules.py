@@ -1,6 +1,7 @@
 """每个插件都要过的，一般不用改。"""
 
 import ast
+import hashlib
 import json
 import re
 import tomllib
@@ -86,3 +87,9 @@ def test_upgrade_twice_and_stop_twice(lab, guard):
     lab.kit.stop()
     lab.kit.start()
     assert Kit(lab.site, [type(guard)(*([guard.key] if hasattr(guard, "key") else [])), Security()]).pending() == []
+
+
+def test_vendor_is_what_was_released():
+    """vendor/ 里的安装包和发布时的一样。换新版时，校验码照那一版 Release 里写的改。"""
+    told = dict(reversed(x.split()) for x in (ROOT / "vendor/SHA256SUMS").read_text("utf-8").splitlines())
+    assert told == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (ROOT / "vendor").glob("*.whl")}

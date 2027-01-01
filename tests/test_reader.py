@@ -19,7 +19,7 @@ def log(tmp_path):
         out = []
         for _ in range(200):
             step = reader.read(path, state["at"], batch)
-            out += [x for x in step.lines if x]
+            out += [x for x in step.lines if x.strip()]
             state["at"] = step.to
             if not step.more:
                 break
@@ -45,8 +45,9 @@ def test_small_batches(log):
     assert log.names(250) == [str(n) for n in range(100)]
 
 
-def test_a_very_long_line_does_not_stop_it(log):
-    log.path.write_text("z" * 5000 + "\n")
+@pytest.mark.parametrize("end", [b"\n", b"\r\n"])  # Windows 上写的日志，行尾多一个 \r
+def test_a_very_long_line_does_not_stop_it(log, end):
+    log.path.write_bytes(b"z" * 5000 + end)
     log.write("a")
     assert log.names(1000)[-1] == "a"
 

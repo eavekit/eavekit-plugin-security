@@ -328,7 +328,7 @@ pip install --find-links vendor -e '.[dev]'
 pytest && (cd web && node --test)
 ```
 
-测试使用自带的安全防护替身。环境中安装了安全防护 0.1.11 以上时，同一批测试会再用真实的插件运行一遍。
+测试先用自带的安全防护替身运行，再用 `vendor/` 中的正式版安全防护运行一遍。没有安装时跳过后者，自动检查中则算失败。`vendor/` 中安装包的校验码记在 `vendor/SHA256SUMS`，测试会核对。
 
 使用 PostgreSQL、MySQL 或 MariaDB 测试时，会清空目标数据库，只能指向专用的空库：
 

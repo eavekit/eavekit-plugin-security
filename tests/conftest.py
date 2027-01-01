@@ -1,4 +1,5 @@
 import base64
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -32,11 +33,11 @@ def many(path, number, **more):
 
 @pytest.fixture(params=["替身", "真的"])
 def guard(request):
-    """安全防护：替身总会测，装了真的再测一遍。"""
+    """安全防护：替身总会测，装了真的再测一遍，vendor/ 里有正式安装包。"""
     if request.param == "替身":
         return Fake()
     if Safety is None or not hasattr(Safety, "version") or tuple(map(int, Safety.version.split("."))) < (0, 1, 11):
-        pytest.skip("没有装安全防护 0.1.11")
+        (pytest.fail if os.environ.get("CI") else pytest.skip)("没有装安全防护 0.1.11，先装 vendor/ 里的")  # 自动检查里不许跳过
     return Safety(base64.b64encode(b"k" * 32).decode())
 
 
