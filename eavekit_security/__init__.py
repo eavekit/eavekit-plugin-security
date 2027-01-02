@@ -13,12 +13,13 @@ from time import monotonic
 from typing import Literal
 
 from eavekit import Migration, Permission, Plugin, Refuse, Setting, Task, i18n
+from eavekit.i18n import join
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi import Path as InPath
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import bans, engines, reader, rules, service, store, trust
-from .text import T, join
+from .text import T
 
 log = logging.getLogger("eavekit.security")
 TAG = InPath(pattern=r"^[0-9a-f]{32}$")
@@ -143,7 +144,7 @@ class Security(Plugin):
     title = "安全中心"
     tags = ("安全", "网站")
     protocol = "0.1"
-    version = "0.2.1"
+    version = "0.2.2"
     project = "eavekit/eavekit-plugin-security"
     depends = ("eavekit/eavekit-plugin-safety >=0.1.11,<0.2",)
     needs = ("vault", "safety")
@@ -158,7 +159,8 @@ class Security(Plugin):
         Setting("security_auto", T("set.auto"), False, T("set.auto.help"), group=T("plugin.title")),
         Setting("security_auto_mode", T("set.mode"), "default",
                 T("set.mode.help"),
-                group=T("plugin.title"), choices=("default", "watch", "enforce")),
+                group=T("plugin.title"), choices=("default", "watch", "enforce"),
+                labels={"default": T("mode.default"), "watch": T("mode.watch"), "enforce": T("mode.enforce")}),
         Setting("security_auto_alert", T("set.alert"), 20, T("set.alert.help"), unit=T("unit.sources"), group=T("plugin.title"), least=0, most=10_000),
         Setting("security_skip", T("set.skip"), "", T("set.skip.help"), group=T("plugin.title")),
         Setting("security_weekly", T("set.weekly"), True, T("set.weekly.help"), group=T("plugin.title")),

@@ -2,9 +2,9 @@
 
 # 安全中心
 
-[![版本](https://img.shields.io/badge/版本-0.2.1-blue)](CHANGELOG.md)
+[![版本](https://img.shields.io/badge/版本-0.2.2-blue)](CHANGELOG.md)
 [![测试](https://github.com/eavekit/eavekit-plugin-security/actions/workflows/check.yml/badge.svg?event=pull_request)](https://github.com/eavekit/eavekit-plugin-security/actions/workflows/check.yml)
-[![框架](https://img.shields.io/badge/框架-≥%200.1.32-blue)](https://github.com/eavekit/eavekit/releases)
+[![框架](https://img.shields.io/badge/框架-≥%200.1.33-blue)](https://github.com/eavekit/eavekit/releases)
 [![Python](https://img.shields.io/badge/Python-≥%203.12-blue)](https://www.python.org/downloads/)
 [![许可证](https://img.shields.io/badge/许可证-Apache--2.0-green)](LICENSE)
 
@@ -80,7 +80,7 @@
 
 ## 安装和开关
 
-需要协议 0.1、框架 0.1.32 和安全防护插件 0.1.11 以上。支持 SQLite、PostgreSQL、MySQL 和 MariaDB，创建插件时无需参数。
+需要协议 0.1、框架 0.1.33 和安全防护插件 0.1.11 以上。支持 SQLite、PostgreSQL、MySQL 和 MariaDB，创建插件时无需参数。
 
 ```python
 kit = Kit(Site(), [Safety(...), Security()])
@@ -315,7 +315,7 @@ import security from 'eavekit-security-web/page.js'
 
 ## 升级记录
 
-### 0.2.1
+### 0.2.2
 
 ### 0.1.0
 
