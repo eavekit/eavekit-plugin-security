@@ -12,16 +12,17 @@ from pathlib import Path
 from time import monotonic
 from typing import Literal
 
-from eavekit import Migration, Permission, Plugin, Refuse, Setting, Task
+from eavekit import Migration, Permission, Plugin, Refuse, Setting, Task, i18n
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi import Path as InPath
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import bans, engines, reader, rules, service, store, trust
+from .text import T, join
 
 log = logging.getLogger("eavekit.security")
 TAG = InPath(pattern=r"^[0-9a-f]{32}$")
-SCORES = "安全中心风险分"  # 这一组设置能试算
+SCORES = T("group.scores")  # 这一组设置能试算
 TIME = 20  # 一次最多读几秒，读不完下一轮接着读
 
 
@@ -52,7 +53,7 @@ class LongIn(BaseModel):
     @model_validator(mode="after")
     def one(self):
         if self.forever == (self.seconds is not None):
-            raise ValueError("请填写封禁时长，或选择永久")
+            raise ValueError(i18n.local(T("bad.long")))
         return self
 
 
@@ -133,7 +134,8 @@ def _told(a: rules.Auto) -> dict:
 
 
 def _points(kind: str, help: str = "") -> Setting:
-    return Setting(f"security_p_{kind}", f"{service.NAMES[kind]}的分数", rules.KINDS[kind], help or "每条记录计几分，0 则不计分", unit="分", group=SCORES, least=0, most=500)
+    return Setting(f"security_p_{kind}", T("set.points", what=service.NAMES[kind]), rules.KINDS[kind], help or T("set.points.help"), unit=T("unit.points"), group=SCORES,
+                   least=0, most=500)
 
 
 class Security(Plugin):
@@ -141,36 +143,37 @@ class Security(Plugin):
     title = "安全中心"
     tags = ("安全", "网站")
     protocol = "0.1"
-    version = "0.2.0"
+    version = "0.2.1"
     project = "eavekit/eavekit-plugin-security"
     depends = ("eavekit/eavekit-plugin-safety >=0.1.11,<0.2",)
     needs = ("vault", "safety")
     metadata = store.meta
     sealed = (("security_source", "address", service.USE), ("security_ban", "address", service.USE), ("security_allow", "address", service.USE))
     permissions = (
-        Permission("security:read", "查看安全中心，IP 地址打码显示", "安全中心"), Permission("security:address", "查看完整 IP 地址，按地址查找、封禁和加入白名单", "安全中心"),
-        Permission("security:edit", "封禁、解除封禁和管理白名单", "安全中心"), Permission("security:rules", "管理自动封禁规则", "安全中心"))
+        Permission("security:read", T("perm.read"), T("plugin.title")), Permission("security:address", T("perm.address"), T("plugin.title")),
+        Permission("security:edit", T("perm.edit"), T("plugin.title")), Permission("security:rules", T("perm.rules"), T("plugin.title")))
     settings = (
-        Setting("security_log", "访问日志", "", "网站服务器上访问日志的路径，nginx combined 格式，多个用逗号分隔。留空则不读取", group="安全中心", many=True),
-        Setting("security_days", "记录保留天数", 30, "可疑访问记录和来源地址到期后删除", unit="天", group="安全中心", least=1, most=365),
-        Setting("security_auto", "自动封禁", False, "按安全中心中的自动封禁规则判定。是否执行由“自动封禁方式”决定", group="安全中心"),
-        Setting("security_auto_mode", "自动封禁方式", "default",
-                "watch 为仅记录，enforce 为执行封禁，与“可疑来源处理方式”无关。default 为仅记录，从 0.1.0 升级且已有规则的站点仍按“可疑来源处理方式”",
-                group="安全中心", choices=("default", "watch", "enforce")),
-        Setting("security_auto_alert", "自动封禁告警个数", 20, "一天内自动封禁的来源超过此个数时告警一次，0 则不告警", unit="个", group="安全中心", least=0, most=10_000),
-        Setting("security_skip", "不检查的地址", "", "网站自己的后台和脚本地址，多个用逗号分隔，可用 * 代替任意文字，例如 /admin*。路径穿越和注入仍会检查", group="安全中心"),
-        Setting("security_weekly", "每周简报", True, "每周一 9:00 发送给有查看权限的人", group="安全中心"),
-        Setting("security_missing", "404 过多的次数", 20, "同一来源 10 分钟内达到此次数时记录", unit="次", group="安全中心", least=5, most=10_000),
-        Setting("security_fast", "请求过快的次数", 300, "同一来源 1 分钟内达到此次数时记录", unit="次", group="安全中心", least=30, most=100_000),
+        Setting("security_log", T("set.log"), "", T("set.log.help"), group=T("plugin.title"), many=True),
+        Setting("security_days", T("set.days"), 30, T("set.days.help"), unit=T("unit.days"), group=T("plugin.title"), least=1, most=365),
+        Setting("security_auto", T("set.auto"), False, T("set.auto.help"), group=T("plugin.title")),
+        Setting("security_auto_mode", T("set.mode"), "default",
+                T("set.mode.help"),
+                group=T("plugin.title"), choices=("default", "watch", "enforce")),
+        Setting("security_auto_alert", T("set.alert"), 20, T("set.alert.help"), unit=T("unit.sources"), group=T("plugin.title"), least=0, most=10_000),
+        Setting("security_skip", T("set.skip"), "", T("set.skip.help"), group=T("plugin.title")),
+        Setting("security_weekly", T("set.weekly"), True, T("set.weekly.help"), group=T("plugin.title")),
+        Setting("security_missing", T("set.missing"), 20, T("set.missing.help"), unit=T("unit.times"), group=T("plugin.title"), least=5, most=10_000),
+        Setting("security_fast", T("set.fast"), 300, T("set.fast.help"), unit=T("unit.times"), group=T("plugin.title"), least=30, most=100_000),
         *(_points(k) for k in rules.KINDS if k != "fast"),
-        _points("fast", "每条记录计几分，总分最多计到“高”分数线的一半"),
-        Setting("security_half", "风险分减半时间", 3, unit="天", group=SCORES, least=1, most=30),
-        Setting("security_middle", "中风险分数线", 40, unit="分", group=SCORES, least=1, most=10_000),
-        Setting("security_high", "高风险分数线", 100, "须大于中风险分数线", unit="分", group=SCORES, least=2, most=10_000),
-        Setting("security_severe", "严重风险分数线", 200, "须大于高风险分数线", unit="分", group=SCORES, least=3, most=10_000),
+        _points("fast", T("set.points.fast")),
+        Setting("security_half", T("set.half"), 3, unit=T("unit.days"), group=SCORES, least=1, most=30),
+        Setting("security_middle", T("set.middle"), 40, unit=T("unit.points"), group=SCORES, least=1, most=10_000),
+        Setting("security_high", T("set.high"), 100, T("set.high.help"), unit=T("unit.points"), group=SCORES, least=2, most=10_000),
+        Setting("security_severe", T("set.severe"), 200, T("set.severe.help"), unit=T("unit.points"), group=SCORES, least=3, most=10_000),
     )
     migrations = (Migration("auto_follow", service.remember_old),)
-    tasks = (Task("读取可疑访问", "follow", 5), Task("清理可疑访问记录", "sweep", 720), Task("发送安全中心简报", "weekly", at="09:00"))
+    tasks = (Task("读取可疑访问", "follow", 5, title=T("task.follow")), Task("清理可疑访问记录", "sweep", 720, title=T("task.sweep")),
+             Task("发送安全中心简报", "weekly", at="09:00", title=T("task.weekly")))
     slots = {"monitor.checks": "checks"}
 
     def __init__(self) -> None:
@@ -234,7 +237,7 @@ class Security(Plugin):
             elif more and monotonic() < until:
                 turn.append(path)
         for path, one in self.readings.items():
-            one.wrong = wrong[path] or ("日志中只有内网地址，无法识别访问来源。请让网站服务器记录访客的真实地址" if one.inside else "")
+            one.wrong = wrong[path] or (T("log.inside") if one.inside else "")
 
         def rest():
             if met := self.met:
@@ -259,10 +262,10 @@ class Security(Plugin):
             db.commit()
             return got, ""
         except OSError as e:
-            why = f"无法读取网站访问日志{f' {label}' if label else ''}：{type(e).__name__}。请检查“访问日志”设置和文件权限"
+            why = T("log.unread", many="yes" if label else "no", label=label, error=type(e).__name__)
         except Exception:  # noqa: BLE001
             log.exception("处理网站访问日志时出错")
-            why = f"处理网站访问日志{f' {label} ' if label else ''}时出错，请查看服务日志"
+            why = T("log.failed", many="yes" if label else "no", label=label)
         db.rollback()
         log.warning("%s", why)
         return None, why
@@ -271,7 +274,7 @@ class Security(Plugin):
         """哪里有问题，{告警的编号: 说明}。只有一份日志时编号和 0.1.0 一样。"""
         some = [(one.label, one.wrong) for one in self.readings.values() if one.wrong]
         if len(self.readings) > 1:
-            out = {f"security log {label}": why if label in why else f"{label}：{why}" for label, why in some}
+            out = {f"security log {label}": why if label in why else T("log.of", label=label, why=why) for label, why in some}
         else:
             out = dict.fromkeys(["security log"][:len(some)], some[0][1] if some else "")
         return ({"security log": self.failed} if self.failed else {}) | out
@@ -341,7 +344,7 @@ class Security(Plugin):
         midnight = host.now().replace(hour=0, minute=0, second=0, microsecond=0)
         stamp = lambda days: int((midnight - timedelta(days=days)).timestamp() * 1000)
         text = service.weekly(db, self.told(), today, service.told_bans(db, self.tools(), stamp(7), stamp(0)))
-        host.notify(db, host.who_can(db, "security:read"), "security.weekly", "安全中心每周简报", text)
+        host.notify(db, host.who_can(db, "security:read"), "security.weekly", T("weekly.title"), text)
         db.commit()
 
     def checks(self, db):
@@ -349,13 +352,13 @@ class Security(Plugin):
         out = self.wrongs()
         if most := self.kit.host.setting("security_auto_alert"):
             day = self.kit.host.now().date()
-            number, when = service.banned_on(db, day.isoformat()), f"{day.month} 月 {day.day} 日"
+            number, when = service.banned_on(db, day.isoformat()), T("date", m=day.month, d=day.day)
             if number["ban"] > most:
-                out["security auto"] = f"{when}自动封禁的访问来源超过 {most} 个，请在安全中心核对是否有误判"
+                out["security auto"] = T("check.ban", when=when, most=most)
             if number["watch"] > most:
-                out["security auto watch"] = f"{when}达到自动封禁规则的访问来源超过 {most} 个，均仅记录、未执行，请在安全中心核对规则"
+                out["security auto watch"] = T("check.watch", when=when, most=most)
         for level, number in service.urgent(db, self.tools(), self.told()).items():
-            out[f"security {level}"] = f"{number} 个访问来源达到{'严重' if level == 'severe' else '高'}风险，请在安全中心处理"
+            out[f"security {level}"] = T("check.level", n=number, severe="yes" if level == "severe" else "no")
         return out
 
     # ---------------- 接口 ----------------
@@ -390,7 +393,7 @@ class Security(Plugin):
             """今天和近 30 天的可疑访问，风险最高的几个来源"""
             day = host.now().date()
             got, (real, old) = service.overview(db, self.tools(me), self.told(), day), self.mode(db)
-            return {"on": bool(self.logs()), "logs": len(self.logs()), "wrong": "\n".join(self.wrongs().values()), "enforce": self.tools().safety.enforce(),
+            return {"on": bool(self.logs()), "logs": len(self.logs()), "wrong": i18n.local(join(self.wrongs().values())), "enforce": self.tools().safety.enforce(),
                     "auto": host.setting("security_auto"), "auto_enforce": real, "auto_follow": old, "auto_today": service.banned_on(db, day.isoformat()),
                     "keep": host.setting("security_days")} | got | {"top": self.names(db, got["top"])}
 
@@ -427,7 +430,7 @@ class Security(Plugin):
         @api.post("/sources/{tag}/lift")
         def lift(request: Request, tag: str = TAG, me=edit(), db=host.db()):
             """解除封着这个来源的封禁，可能是一整段"""
-            sure(db, request, me, "解除封禁")
+            sure(db, request, me, T("sure.lift"))
             bans.lift_source(db, self.tools(me), tag, me)
             db.commit()
             return {"ok": True}
@@ -435,7 +438,7 @@ class Security(Plugin):
         @api.post("/sources/{tag}/allow")
         def permit_source(request: Request, body: NoteIn, tag: str = TAG, me=edit(), db=host.db()):
             """把一个来源加入白名单，还没到期的封禁一并解除"""
-            sure(db, request, me, "加入白名单")
+            sure(db, request, me, T("sure.allow"))
             trust.permit_source(db, self.tools(me), tag, body.note, me, body.record)
             db.commit()
             return {"ok": True}
@@ -478,7 +481,7 @@ class Security(Plugin):
         @api.post("/bans/lift")
         def lift_many(request: Request, body: LiftIn, me=edit(), db=host.db()):
             """批量解除"""
-            sure(db, request, me, "解除封禁")
+            sure(db, request, me, T("sure.lift"))
             done = bans.lift(db, self.tools(me), body.ids, me)
             db.commit()
             return {"lifted": done}
@@ -487,8 +490,8 @@ class Security(Plugin):
         def change(request: Request, body: ChangeIn, ban: str = BAN, me=edit(), db=host.db()):
             """改时长、原因，或把只记录的改成执行"""
             if body.forever and body.seconds is not None or not (body.forever or body.enforce or body.seconds is not None or body.reason is not None):
-                raise Refuse("请填写要修改的内容", 422)
-            sure(db, request, me, "修改封禁")
+                raise Refuse(T("no.change"), 422)
+            sure(db, request, me, T("sure.change"))
             bans.change(db, self.tools(me), ban, me, body.mark, body.model_dump(exclude={"mark"}))
             db.commit()
             return {"ok": True}
@@ -498,7 +501,7 @@ class Security(Plugin):
             """自动封禁规则"""
             real, old = self.mode(db)
             return {"on": host.setting("security_auto"), "enforce": real, "follow": old, "items": self.names(db, [_told(a) for a in bans.autos(db)]),
-                    "suggested": [_told(a) for a in bans.suggested(db)]}
+                    "suggested": i18n.local([_told(a) for a in bans.suggested(db)])}
 
         @api.post("/auto/suggested")
         def suggest(me=rule_by(), db=host.db()):
@@ -529,7 +532,7 @@ class Security(Plugin):
         @api.post("/allow")
         def permit(request: Request, body: AllowIn, me=edit_by(), db=host.db()):
             """把一个地址或一段地址加入白名单，还没到期的封禁一并解除"""
-            sure(db, request, me, "加入白名单")
+            sure(db, request, me, T("sure.allow"))
             tag = trust.permit(db, self.tools(me), body.address, body.note, me, body.record, body.sure)
             db.commit()
             return {"tag": tag}
@@ -551,18 +554,18 @@ class Security(Plugin):
         @api.get("/rules")
         def choices(me=read()):
             """现在的分数和分数线"""
-            return {"items": self.choices()}
+            return i18n.local({"items": self.choices()})
 
         @api.post("/trial")
         def trial(body: TrialIn, me=read(), db=host.db()):
             """换一套分数或自动封禁规则，看近期会多封谁、少封谁。按自动封禁已开启算，不写库，不告警"""
             known = {s["key"] for s in self.choices()}
             if odd := sorted(set(body.values) - known):
-                raise Refuse(f"无法识别的设置：{'、'.join(odd)[:100]}", 422)
+                raise Refuse(T("no.setting", keys=[k[:40] for k in odd[:5]]), 422)
             new = {k: self.kit.clean_setting(k, v)[0] for k, v in body.values.items()}
             line = [new.get(f"security_{k}", host.setting(f"security_{k}")) for k in ("middle", "high", "severe")]
             if not line[0] < line[1] < line[2]:
-                raise Refuse("分数线须依次增大：中、高、严重", 422)
+                raise Refuse(T("bad.lines"), 422)
             was = bans.autos(db)
             to = [bans.check_auto(r.auto()) for r in body.rules] if body.rules is not None else was
             days = min(body.days, host.setting("security_days"))

@@ -1,16 +1,21 @@
 // 安全中心的前端：只有逻辑，页面由站点写。界面上的几块由站点传进来
 import { definePlugin } from 'eavekit-web'
+import { words } from './text.js'
+
+const own = words({}) // 没说用哪种语言时是中文
 
 export const securityPlugin = ({ blocks = [] } = {}) => definePlugin({ name: 'security', protocol: '0.1', blocks })
 
 // 库里存的名字，换成给人看的
-export const KINDS = { climb: '路径穿越', inject: '注入特征', secret: '敏感文件', method: '异常方法', admin: '常见后台', missing: '404 过多', fast: '请求过快', script: '脚本扩展名' }
-export const LEVELS = { severe: '严重', high: '高', middle: '中', low: '低' }
+export const kinds = (t = own) => ({ climb: t('kind.climb'), inject: t('kind.inject'), secret: t('kind.secret'), method: t('kind.method'), admin: t('kind.admin'), missing: t('kind.missing'), fast: t('kind.fast'), script: t('kind.script') })
+export const levels = (t = own) => ({ severe: t('level.severe'), high: t('level.high'), middle: t('level.middle'), low: t('level.low') })
+export const KINDS = kinds(), LEVELS = levels() // 中文的，给以前的站点用
 
 const path = tag => `/security/sources/${encodeURIComponent(tag)}`
 
 /** 用 Vue 的站点把 reactive 传进来，s 变了页面就跟着变。host.api 见协议第 10 节 */
-export const createSecurity = ({ api, saveSetting }, { reactive = x => x } = {}) => {
+export const createSecurity = (host, { reactive = x => x } = {}) => {
+  const { api, saveSetting } = host, t = words(host)
   // box 是概况，list 是来源，one 是点开的那一个，rules 是现在的分数，draft 是正在改的，tried 是试算结果
   const s = reactive({ box: null, bans: [], moreBans: false, forever: false, asked: '', enforce: false, autos: null, on: false, follow: false, real: false, suggested: [], level: '', list: [], more: false, one: null, allow: null, rules: null, draft: {}, days: 7, tried: null })
   let turn = 0 // 只认最后一次点开的，慢回来的不盖掉后面的
@@ -48,7 +53,7 @@ export const createSecurity = ({ api, saveSetting }, { reactive = x => x } = {})
     async older() { const { tag, items } = s.one, got = await api.get(`${path(tag)}/visits`, { before: items.at(-1).id }); if (s.one?.tag === tag) { s.one.items.push(...got.items); s.one.more = got.more } },
     ban: act('ban'),
     /** 按封禁编号解除：看的时候和点的时候之间，别人可能已经解除又重新封过 */
-    async lift(tag, id) { const { lifted } = await api.post('/security/bans/lift', { ids: [id] }); await again(tag); if (!lifted) throw new Error('封禁已解除或已到期') },
+    async lift(tag, id) { const { lifted } = await api.post('/security/bans/lift', { ids: [id] }); await again(tag); if (!lifted) throw new Error(t('gone.ban')) },
     handled: act('handled'), trust: act('allow'), // 按来源操作，不用知道地址
     check: address => api.post('/security/bans/check', { address }),
     async banAt(body) { const got = await api.post('/security/bans', body); s.asked = ''; await loadBans(); return got },
@@ -74,9 +79,9 @@ export const createSecurity = ({ api, saveSetting }, { reactive = x => x } = {})
     async save() {
       const todo = Object.entries(changed())
       try { while (todo.length) { await saveSetting(...todo[0]); todo.shift() } } catch (e) {
-        const left = todo.map(([key]) => s.rules.find(x => x.key === key)?.name || key).join('、'), draft = { ...s.draft }
+        const left = todo.map(([key]) => s.rules.find(x => x.key === key)?.name || key), draft = { ...s.draft }
         await loadRules().catch(() => {}); s.draft = draft
-        throw new Error(`${e.message}。未保存：${left}`, { cause: e })
+        throw new Error(t('unsaved', { why: e.message, left }), { cause: e })
       }
       await loadRules()
     }
@@ -84,20 +89,24 @@ export const createSecurity = ({ api, saveSetting }, { reactive = x => x } = {})
 }
 
 /** 今天和昨天全天比 */
-export const change = days => {
+export const change = (days, t = own) => {
   const [was, now] = days.slice(-2).map(d => d.hits), more = now - was
-  return more ? `较昨日全天${more > 0 ? '增加' : '减少'} ${Math.abs(more)} 次` : '与昨日全天持平'
+  return more > 0 ? t('gap.more', { n: more }) : more < 0 ? t('gap.less', { n: -more }) : t('gap.same')
 }
 
 /** 坐标顶上那一格，凑成好念的数 */
 export const roof = (most, by = 1) => [4, 6, 10, 20, 30].map(n => n * by).find(n => n >= most) ?? roof(most, by * 10)
 
-export const UNITS = { 60: '分钟', 3600: '小时', 86400: '天' }
+export const units = (t = own) => ({ 60: t('unit.minutes'), 3600: t('unit.hours'), 86400: t('unit.days') })
+export const UNITS = units()
 /** 多少秒写成“7 天”。0 和空是永久 */
-export const long = seconds => {
-  if (!seconds) return '永久'
+export const long = seconds => longIn(seconds, own)
+/** 同上，用 t 的语言 */
+export const longIn = (seconds, t) => {
+  if (!seconds) return t('forever')
   const unit = [86400, 3600, 60].find(n => seconds % n === 0) || 60
-  return `${Math.round(seconds / unit)} ${UNITS[unit]}`
+  const n = Math.round(seconds / unit)
+  return unit === 60 ? t('long.minutes', { n }) : unit === 3600 ? t('long.hours', { n }) : t('long.days', { n })
 }
 /** 填的一段里有几个来源，填得不对给 0，由后端说原因。IPv6 按 /64 算一个 */
 export const count = text => {

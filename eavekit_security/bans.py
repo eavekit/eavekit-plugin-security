@@ -10,12 +10,13 @@ from dataclasses import dataclass, replace
 from itertools import batched
 from typing import Any
 
-from eavekit import Refuse, sql
+from eavekit import Refuse, i18n, sql
 from sqlalchemy import and_, delete, func, insert, or_, select, update
 
 from . import rules, service
 from .service import DAY, USE, Tools, ms
 from .store import auto, block, source
+from .text import T, every
 
 MANY = 256  # 超过这么多个地址要再确认一次
 WIDEST = {4: 16, 6: 48}  # 最大的一段，都是 65,536 个来源
@@ -32,16 +33,16 @@ def target(text: str, inside: bool = False) -> tuple[str, list[str]]:
     try:
         net = ipaddress.ip_network(text.strip(), strict=False)
     except ValueError:
-        raise Refuse("IP 地址格式不正确，请填写单个 IP 地址或 IP 段，例如 203.0.113.0/24", 422) from None
+        raise Refuse(T("bad.range"), 422) from None
     if net.version == 6 and net.prefixlen == 128 and (old := net.network_address.ipv4_mapped):
         net = ipaddress.ip_network(old)
     one = 32 if net.version == 4 else 64
     if net.prefixlen > one:
         net = net.supernet(new_prefix=one)
     if net.prefixlen < WIDEST[net.version]:
-        raise Refuse("IP 段过大，IPv4 最大为 /16，IPv6 最大为 /48", 422)
+        raise Refuse(T("big.range"), 422)
     if not inside and any(net.version == n.version and net.overlaps(n) for n in rules.INSIDE):
-        raise Refuse("不能封禁内网地址", 422)
+        raise Refuse(T("no.inside"), 422)
     if net.prefixlen == one:
         return str(net.network_address) if net.version == 4 else str(net), [str(net.network_address)]
     return str(net), [str(a) for a in net] if net.version == 4 else [str(n.network_address) for n in net.subnets(new_prefix=64)]
@@ -55,22 +56,22 @@ def add(db, tools: Tools, text: str, user: Any, mine: str, *, seconds: int | Non
     """手动封禁，seconds 不写是永久。mine 是操作的人自己的指纹，免得把自己封在外面。"""
     name, members = target(text)
     if len(members) > MANY and not sure:
-        raise Refuse(f"{name} 包含 {len(members)} 个地址，请确认后再封禁", 409)
+        raise Refuse(T("many.ban", name=name, n=len(members)), 409)
     tag = tag_of(tools, name, members)
     covers = [tools.tag(ip) for ip in members] if len(members) > 1 else []
     if mine == tag or mine in covers:
-        raise Refuse("不能封禁当前正在使用的网络地址", 409)
+        raise Refuse(T("self.ban"), 409)
     sql.lock(db, service.LOCK)
     if (others := set().union(*service.colleagues(db, covers or [tag], user.id).values())) and not sure:
-        raise Refuse(f"近 30 天有 {len(others)} 位其他管理员在此地址使用过安全中心，封禁后对方可能无法进入后台，请确认后再封禁", 409)
+        raise Refuse(T("others.ban", n=len(others)), 409)
     if tools.safety.trusted(db, [tag]):
-        raise Refuse("此地址在白名单中，请先移出白名单", 409)
+        raise Refuse(T("trusted"), 409)
     if tools.safety.find(db, [tag]).get(tag, {}).get("active"):
-        raise Refuse("此地址已封禁，可在封禁列表中修改", 409)
+        raise Refuse(T("already"), 409)
     try:
-        got = tools.safety.ban(db, tag, service.clean(reason, 100) or "手动封禁", user, seconds, forever=seconds is None, covers=covers)
+        got = tools.safety.ban(db, tag, service.clean(reason, 100) or T("reason.hand"), user, seconds, forever=seconds is None, covers=covers)
     except ValueError:
-        raise Refuse("封禁的 IP 段过多，请先解除不再需要的", 409) from None
+        raise Refuse(T("much.ban"), 409) from None
     db.execute(insert(block).values(id=got["id"], tag=tag, address=tools.vault.seal(USE, name), size=len(members), rule="", created=ms(), by=user.id))
     return got
 
@@ -84,7 +85,7 @@ def look(db, tools: Tools, text: str, user: Any) -> dict:
 def ban_source(db, tools: Tools, tag: str, *args: Any, **more: Any) -> dict:
     """封一个可疑来源。"""
     if not (ip := tools.address(service.one(db, tag).address)):
-        raise Refuse("地址无法解密，不能封禁。请检查主密钥是否已更换", 409)
+        raise Refuse(T("sealed.ban"), 409)
     return add(db, tools, ip, *args, **more)
 
 
@@ -92,7 +93,7 @@ def lift_source(db, tools: Tools, tag: str, user: Any) -> None:
     """解除封着这个来源的，可能是一整段。"""
     now = service.bans_of(db, tools, [tag]).get(tag)
     if not now or not tools.safety.lift(db, now["id"], user):
-        raise Refuse("封禁已解除或已到期", 404)
+        raise Refuse(T("gone.ban"), 404)
 
 
 def lift(db, tools: Tools, ids: Collection[str], user: Any) -> int:
@@ -110,11 +111,11 @@ def change(db, tools: Tools, bid: str, user: Any, mark: str, more: Mapping[str, 
     sql.lock(db, service.LOCK)
     now = tools.safety.get(db, [bid]).get(bid)
     if now and now["until"] > ms() and _mark(now) != mark:
-        raise Refuse("此封禁已被其他人修改，请刷新后再试", 409)
+        raise Refuse(T("moved.ban"), 409)
     if more.get("reason") is not None:
         more = {**more, "reason": service.clean(more["reason"], 100)}
     if not tools.safety.change(db, bid, user, **more):
-        raise Refuse("封禁已解除或已到期", 404)
+        raise Refuse(T("gone.ban"), 404)
 
 
 def listing(db, tools: Tools, skip: int = 0, forever: bool = False, top: int = 50) -> dict:
@@ -154,15 +155,15 @@ def autos(db, only: bool = False) -> list[rules.Auto]:
 
 def check_auto(a: rules.Auto) -> rules.Auto:
     if "fast" in a.kinds:
-        raise Refuse("请求过快不能作为自动封禁的条件，以免误伤共用网络的用户", 422)
+        raise Refuse(T("rule.fast"), 422)
     if not a.level and not a.times:
-        raise Refuse("请至少设置一个条件：风险等级或累计次数", 422)
+        raise Refuse(T("rule.empty"), 422)
     if a.kinds and not a.times:
-        raise Refuse("选择了命中规则时，须填写累计次数", 422)
+        raise Refuse(T("rule.times"), 422)
     if a.grow and a.seconds and a.most < a.seconds:
-        raise Refuse("翻倍时长上限不能小于封禁时长", 422)
+        raise Refuse(T("rule.most"), 422)
     if not a.name.strip():
-        raise Refuse("请填写规则名称", 422)
+        raise Refuse(T("rule.name"), 422)
     return a
 
 
@@ -174,13 +175,13 @@ def save_auto(db, a: rules.Auto, tools: Tools, user: Any) -> int:
     by = {"version": a.version + 1, "by": user.id}
     if a.id:
         if not db.scalar(select(auto.c.id).where(auto.c.id == a.id)):
-            raise Refuse("规则不存在，可能已被删除，请刷新后再试", 404)
+            raise Refuse(T("rule.gone"), 404)
         if not db.execute(update(auto).where(auto.c.id == a.id, auto.c.version == a.version).values(**values, **by)).rowcount:
-            raise Refuse("此规则已被其他人修改，请刷新后再试", 409)
+            raise Refuse(T("rule.moved"), 409)
     else:
         sql.lock(db, "security rule")
         if (db.scalar(select(func.count()).select_from(auto)) or 0) >= MOST_RULES:
-            raise Refuse(f"最多添加 {MOST_RULES} 条规则", 409)
+            raise Refuse(T("rule.many", most=MOST_RULES), 409)
         db.execute(insert(auto).values(created=ms(), **values, **by))
     tools.safety.audit(db, user, "security.rule.save", values["name"], values)
     return a.id
@@ -189,7 +190,7 @@ def save_auto(db, a: rules.Auto, tools: Tools, user: Any) -> int:
 def drop_auto(db, number: int, tools: Tools, user: Any) -> None:
     name = db.scalar(select(auto.c.name).where(auto.c.id == number))
     if name is None:
-        raise Refuse("规则不存在，可能已被删除，请刷新后再试", 404)
+        raise Refuse(T("rule.gone"), 404)
     db.execute(delete(auto).where(auto.c.id == number))
     tools.safety.audit(db, user, "security.rule.remove", name)
 
@@ -200,16 +201,16 @@ def longest(some: Iterable[rules.Auto]) -> rules.Auto | None:
 
 
 def suggested(db) -> list[rules.Auto]:
-    """还没添加过的推荐规则，按名称认。"""
+    """还没添加过的推荐规则，按名称认，哪种语言添加的都算。"""
     have = set(db.scalars(select(auto.c.name)))
-    return [a for a in rules.SUGGESTED if a.name not in have]
+    return [a for a in rules.SUGGESTED if have.isdisjoint(every(a.name))]
 
 
 def suggest(db, tools: Tools, user: Any) -> int:
-    """把推荐规则都添加进来，不启用。返回添加了几条。"""
+    """把推荐规则都添加进来，不启用。返回添加了几条。名称用添加的人正在用的语言，以后可以改。"""
     some = suggested(db)
     for a in some:
-        save_auto(db, replace(a, id=0, version=0, enabled=False), tools, user)
+        save_auto(db, replace(a, name=i18n.local(a.name), id=0, version=0, enabled=False), tools, user)
     return len(some)
 
 
@@ -259,7 +260,7 @@ def run(db, tools: Tools, told: rules.Rules, enforce: bool, today: str = "", old
             break
     for tag, a, times in met[:MOST_ROUND]:
         seconds = a.length(times) or None
-        got = tools.safety.ban(db, tag, f"自动封禁：{a.name}", None, seconds, forever=seconds is None, enforced=enforce)
+        got = tools.safety.ban(db, tag, T("reason.auto", name=a.name), None, seconds, forever=seconds is None, enforced=enforce)
         db.execute(insert(block).values(id=got["id"], tag=tag, address=rows[tag].address, size=1, rule=a.name, created=ms(), by=0))
     if met and today:
         service.count_bans(db, today, len(met[:MOST_ROUND]), enforce)

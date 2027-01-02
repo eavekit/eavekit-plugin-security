@@ -36,8 +36,8 @@ def test_web_package_has_every_file():
             used.add(name)
             code = (ROOT / "web" / name).read_text("utf-8")
             todo += re.findall(r"""['"]\./([^'"]+)['"]""", code)
-            assert set(re.findall(r"""from ['"]([^.'"][^'"]*)['"]""", code)) <= {"vue", "eavekit-web"}
-    assert used == set(told["files"])
+            assert set(re.findall(r"""from ['"]([^.'"][^'"]*)['"]""", code)) <= {"vue", "eavekit-web", "eavekit-web/i18n.js"}
+    assert {x.partition("/")[0] for x in used} == set(told["files"])
 
 
 def test_says_what_it_needs():
@@ -92,4 +92,4 @@ def test_upgrade_twice_and_stop_twice(lab, guard):
 def test_vendor_is_what_was_released():
     """vendor/ 里的安装包和发布时的一样。换新版时，校验码照那一版 Release 里写的改。"""
     told = dict(reversed(x.split()) for x in (ROOT / "vendor/SHA256SUMS").read_text("utf-8").splitlines())
-    assert told == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (ROOT / "vendor").glob("*.whl")}
+    assert told == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (ROOT / "vendor").iterdir() if p.suffix in (".whl", ".tgz")}
