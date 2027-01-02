@@ -11,12 +11,13 @@ from itertools import batched
 from typing import Any
 
 from eavekit import Refuse, i18n, sql
+from eavekit.i18n import every
 from sqlalchemy import and_, delete, func, insert, or_, select, update
 
 from . import rules, service
 from .service import DAY, USE, Tools, ms
 from .store import auto, block, source
-from .text import T, every
+from .text import T
 
 MANY = 256  # 超过这么多个地址要再确认一次
 WIDEST = {4: 16, 6: 48}  # 最大的一段，都是 65,536 个来源

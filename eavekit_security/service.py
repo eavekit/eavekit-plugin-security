@@ -12,12 +12,13 @@ from itertools import batched, groupby
 from typing import Any
 
 from eavekit import Refuse, i18n, sql
+from eavekit.i18n import join
 from sqlalchemy import bindparam, delete, func, insert, select, update
 
 from . import rules
 from .reader import Place
 from .store import allow, auto, block, day, hit, mark, source, staff, state
-from .text import T, join
+from .text import T
 
 log = logging.getLogger("eavekit.security")
 HOUR, DAY = 3_600_000, 86_400_000

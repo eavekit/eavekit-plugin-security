@@ -100,7 +100,7 @@ def test_memory_stays_small():
     for minute in range(50):
         go(line(status=404, at=f"31/Dec/2026:12:{minute:02}:00 +0800"), recent=recent)
     assert len(recent.fast) == 2 and len(recent.missing) == 2
-    got = go(*many("/.env", 500))
+    got = go(*many("/.env", 500, at="31/Dec/2026:12:50:00 +0800"))
     assert len([h for h in got.hits if h.kinds == "secret"]) == rules.SAME and got.totals.total() == 502  # 另外两条是 404 过多和过快
 
 
