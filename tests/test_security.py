@@ -113,7 +113,8 @@ def test_forged_content_comes_out_as_plain_text(lab):
 
 
 def test_detail(lab):
-    lab.feed(line("/.env", at=-60), line("/x.php", at=-1), *many("/.git/", 49, at=-0.5), *many("/a.asp", 20, at=-0.2))
+    begin = -10 - time.time() % 600 / 60  # 404 按整十分钟一段数，所以都放进上一段里，几点跑都一样
+    lab.feed(line("/.env", at=begin - 50), line("/x.php", at=begin + 4), *many("/.git/", 49, at=begin + 5), *many("/a.asp", 20, at=begin + 6))
     got = lab.me.get(f"/security/sources/{tag(lab)}").json()
     assert {p["kind"]: p["number"] for p in got["parts"]} == {"secret": 50, "script": 21, "missing": 1}
     assert abs(sum(p["score"] for p in got["parts"]) - got["score"]) <= 2
