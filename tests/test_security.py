@@ -439,3 +439,23 @@ def test_functions_do_not_commit(lab):
 def test_names_that_are_stored_never_change():
     assert sorted(rules.KINDS) == ["admin", "climb", "fast", "inject", "method", "missing", "script", "secret"] and service.USE == "security.address"
     assert set(service.NAMES) == set(rules.KINDS)
+
+
+def test_in_english(lab):
+    """页面、报错、告警和简报都能换成英文，推荐规则用添加的人正在用的语言存，换了语言不会再推荐一遍。"""
+    lab.site.languages = ("zh-CN", "en")
+    en = {"accept-language": "en"}
+    lab.feed(line("/.env"), line("/x.php"))
+    assert lab.me.post("/security/find", json={"address": "x.y"}, headers=en).json()["detail"] == "Invalid IP address. Enter a single IPv4 or IPv6 address"
+    assert lab.me.get("/security/rules", headers=en).json()["items"][0]["name"] == "Path traversal score"
+    assert "choose permanent" in lab.me.post(f"/security/sources/{tag(lab)}/ban", json={}, headers=en).text
+    assert lab.me.post("/security/auto/suggested", headers=en).json() == {"added": 4}
+    got = lab.me.get("/security/auto").json()
+    assert got["items"][0]["name"] == "Attack patterns" and got["suggested"] == []
+    lab.site.stored["security_log"] = str(lab.log) + ".gone"
+    lab.feed()
+    assert lab.me.get("/security", headers=en).json()["wrong"].startswith("Couldn't read the access log: FileNotFoundError")
+    monday = (lab.site.clock - timedelta(days=lab.site.clock.weekday()) + timedelta(days=7)).date()
+    with lab.site.session() as db:
+        text = service.weekly(db, rules.Rules(), monday, "x").to("en")
+    assert text.split("\n")[0] == "2 suspicious requests in the last 7 days, 2 more than the 7 days before." and text.endswith("\nx")

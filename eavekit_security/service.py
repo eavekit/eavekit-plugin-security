@@ -11,12 +11,13 @@ from datetime import date, timedelta
 from itertools import batched, groupby
 from typing import Any
 
-from eavekit import Refuse, sql
+from eavekit import Refuse, i18n, sql
 from sqlalchemy import bindparam, delete, func, insert, select, update
 
 from . import rules
 from .reader import Place
 from .store import allow, auto, block, day, hit, mark, source, staff, state
+from .text import T, join
 
 log = logging.getLogger("eavekit.security")
 HOUR, DAY = 3_600_000, 86_400_000
@@ -24,8 +25,8 @@ STAFF = 30 * DAY  # 用安全中心的人从哪来，记多久
 LOCK = "security ban"  # 封禁和白名单一次只处理一个
 MOST_NEW, MOST_KEPT = 2000, 10_000  # 一天最多记这么多个新来源、这么多条记录，有人换着地址乱扫也撑不大
 USE = "security.address"  # 封地址用的钥匙，定了不能改
-NAMES = {"climb": "路径穿越", "inject": "注入特征", "secret": "敏感文件", "method": "异常方法", "admin": "常见后台", "missing": "404 过多",
-         "fast": "请求过快", "script": "脚本扩展名"}
+NAMES = {"climb": T("kind.climb"), "inject": T("kind.inject"), "secret": T("kind.secret"), "method": T("kind.method"), "admin": T("kind.admin"),
+         "missing": T("kind.missing"), "fast": T("kind.fast"), "script": T("kind.script")}
 
 
 def ms() -> int:
@@ -73,6 +74,7 @@ class Tools:
 
     def text(self, text: str, own: str = "", versions: bool = False) -> str:
         """给人看的一段文字，里面写着的地址同样打码。own 是这个来源自己的地址，versions 是斜杠后面的当版本号，不动。"""
+        text = i18n.local(text)
         if self.full:
             return text
         if own:
@@ -292,7 +294,7 @@ def sources(db, tools: Tools, told: rules.Rules, level: str = "", skip: int = 0,
 
 def one(db, tag: str) -> Any:
     if (row := db.execute(select(source).where(source.c.tag == tag)).first()) is None:
-        raise Refuse("访问来源不存在，记录可能已到期删除", 404)
+        raise Refuse(T("no.source"), 404)
     return row
 
 
@@ -332,7 +334,7 @@ def address(text: str) -> str:
     try:
         return str(ipaddress.ip_address(text.strip()))
     except ValueError:
-        raise Refuse("IP 地址格式不正确，请填写单个 IPv4 或 IPv6 地址", 422) from None
+        raise Refuse(T("bad.ip"), 422) from None
 
 
 def handled(db, tag: str, user: Any) -> None:
@@ -396,11 +398,12 @@ def told_bans(db, tools: Tools, since: int, until: int) -> str:
     for bid, b in tools.safety.get(db, rows).items():
         real[b["enforced"]][rows[bid]] += 1
 
-    def told(some: Counter) -> str:
+    def told(some: Counter) -> dict:
         top = some.most_common(5)
-        return "、".join(f"“{name}”{n} 个" for name, n in top) + (f"，其他规则 {some.total() - sum(n for _, n in top)} 个" if len(some) > 5 else "")
+        return {"n": some.total(), "rules": [T("told.rule", name=name, n=n) for name, n in top],
+                "rest": T("told.rest", n=some.total() - sum(n for _, n in top)) if len(some) > 5 else ""}
 
-    return "\n".join(f"{what} {some.total()} 个访问来源：{told(some)}。" for what, some in (("自动封禁", real[True]), ("自动封禁仅记录、未执行", real[False])) if some)
+    return join([T("told.ban", **told(real[True])) if real[True] else "", T("told.watch", **told(real[False])) if real[False] else ""])
 
 
 def weekly(db, told: rules.Rules, today: date, bans: str = "") -> str:
@@ -413,14 +416,13 @@ def weekly(db, told: rules.Rules, today: date, bans: str = "") -> str:
 
     now, was = week(today), week(today - timedelta(days=7))
     if not now["hit"]:
-        return "\n".join(x for x in ("过去 7 天没有可疑访问。", bans) if x)
+        return join([T("weekly.none"), bans])
     gap = now["hit"] - was["hit"]
     top = sorted((k for k in rules.KINDS if now[k]), key=lambda k: -now[k])[:3]
     high = db.scalar(select(func.count()).select_from(source).where(source.c.score >= told.high))
-    return "\n".join(x for x in (
-        f"过去 7 天可疑访问 {now['hit']} 次，" + (f"较前 7 天{'增加' if gap > 0 else '减少'} {abs(gap)} 次。" if gap else "与前 7 天持平。"),
-        "最多的是" + "、".join(f"{NAMES[k]} {now[k]} 次" for k in top) + "。",
-        f"目前高风险及以上的访问来源 {high} 个。", bans) if x)
+    return join([
+        T("weekly.more", n=now["hit"], gap=gap) if gap > 0 else T("weekly.less", n=now["hit"], gap=-gap) if gap else T("weekly.same", n=now["hit"]),
+        T("weekly.top", kinds=[T("weekly.kind", kind=NAMES[k], n=now[k]) for k in top]), T("weekly.high", n=high), bans])
 
 
 def waiting(db, tools: Tools, most: int = 20) -> list[tuple[str, str, str]]:

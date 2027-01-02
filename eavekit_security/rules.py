@@ -11,6 +11,8 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from functools import lru_cache
 from urllib.parse import unquote
 
+from .text import T
+
 # 规则的名字存在库里，不能改。值是默认的分数
 KINDS = {"climb": 40, "inject": 40, "secret": 30, "method": 15, "admin": 10, "missing": 10, "fast": 10, "script": 5}
 LEVELS = ("low", "middle", "high", "severe")
@@ -339,10 +341,10 @@ class Auto:
 
 # 推荐规则，在页面上点一下才添加，添加后也不启用。次数和时长要调整就改这里，已经添加过的站点不受影响
 SUGGESTED: tuple[Auto, ...] = (
-    Auto(0, "攻击特征", kinds=("climb", "inject"), times=3, hours=24, seconds=86_400, grow=True),
-    Auto(0, "翻找敏感文件", kinds=("secret",), times=3, hours=24, seconds=86_400, grow=True),
-    Auto(0, "批量探测", kinds=("admin", "script"), times=10, hours=24, seconds=86_400, grow=True),
-    Auto(0, "严重风险", level="severe", seconds=7 * 86_400, grow=True),
+    Auto(0, T("good.attack"), kinds=("climb", "inject"), times=3, hours=24, seconds=86_400, grow=True),
+    Auto(0, T("good.files"), kinds=("secret",), times=3, hours=24, seconds=86_400, grow=True),
+    Auto(0, T("good.probe"), kinds=("admin", "script"), times=10, hours=24, seconds=86_400, grow=True),
+    Auto(0, T("good.severe"), level="severe", seconds=7 * 86_400, grow=True),
 )
 
 
