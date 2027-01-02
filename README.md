@@ -2,6 +2,8 @@
 
 # 安全中心
 
+简体中文 | [English](README.en.md)
+
 [![版本](https://img.shields.io/badge/版本-0.2.2-blue)](CHANGELOG.md)
 [![测试](https://github.com/eavekit/eavekit-plugin-security/actions/workflows/check.yml/badge.svg?event=pull_request)](https://github.com/eavekit/eavekit-plugin-security/actions/workflows/check.yml)
 [![框架](https://img.shields.io/badge/框架-≥%200.1.33-blue)](https://github.com/eavekit/eavekit/releases)
