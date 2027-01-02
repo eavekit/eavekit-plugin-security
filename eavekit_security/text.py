@@ -23,7 +23,7 @@ def told(text: str) -> str | None:
     """这句话的其他语言。只有中文的是空。"""
     if not isinstance(text, i18n.Text):
         return None
-    have = text.words if isinstance(text, Words) else text.catalog
+    have = text.words if hasattr(text, "words") else text.catalog
     other = {k: said for k in have if k != i18n.SOURCE and (said := text.to(k)) != text}
     return json.dumps(other, ensure_ascii=False, sort_keys=True) if other else None
 
@@ -46,6 +46,6 @@ def join(some: Iterable[str], by: str = "\n") -> str:
     """几句连成一段，空的不要，各种语言各连各的。"""
     have = [x for x in some if x]
     out = Words(by.join(have))
-    langs = {k for x in have if isinstance(x, i18n.Text) for k in (x.words if isinstance(x, Words) else x.catalog)} - {i18n.SOURCE}
+    langs = {k for x in have if isinstance(x, i18n.Text) for k in (x.words if hasattr(x, "words") else x.catalog)} - {i18n.SOURCE}
     out.words = {k: by.join(x.to(k) if isinstance(x, i18n.Text) else x for x in have) for k in langs}
     return out
